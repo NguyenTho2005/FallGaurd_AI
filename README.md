@@ -249,7 +249,7 @@ confirmed fall event, stored in SQLite, with a Telegram alert rendered in dry ru
 ```
 
 The clip is replayed at its native FPS, loops when it ends, and Telegram settings still come
-from `.env` (dry run unless configured). See `Use.md` §14.1.
+from `.env` (dry run unless configured). See `Use.md` §3.3.
 
 ---
 
@@ -875,7 +875,7 @@ fallguard-ai/
 | [`docs/deployment.md`](docs/deployment.md) | Deployment, operations, monitoring, security |
 | [`docs/privacy.md`](docs/privacy.md) | Privacy design and operational guidance |
 | [`docs/DATASET_PIPELINE.md`](docs/DATASET_PIPELINE.md) | CAUCAFall v5: verified schema, label/alignment proofs, ingestion, real benchmark results |
-| [`Use.md`](Use.md) | Vietnamese quick-start guide (install → run → real dataset) |
+| [`Use.md`](Use.md) | Vietnamese runbook for the live demo (webcam, dashboard, Telegram, checklist) |
 
 ---
 
