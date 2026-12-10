@@ -4,10 +4,11 @@
 
 Panels
 ------
-1. **System status** -- system / camera / model, matching the specification.
-2. **Live prediction** -- activity, confidence and a skeleton visualisation.
-3. **Event history** -- timestamp, prediction, confidence, camera, status.
-4. **Privacy** -- what is stored, and what is deliberately not.
+1. **Live skeleton** -- real-time canvas that polls landmarks in the browser (~10 Hz).
+2. **System status** -- system / camera / model, matching the specification.
+3. **Live prediction** -- activity, confidence and the pose summary.
+4. **Event history** -- timestamp, prediction, confidence, camera, status.
+5. **Privacy** -- what is stored, and what is deliberately not.
 
 Privacy: the live panel draws a **skeleton**, never camera footage. Raw frames are never
 retained by the backend, so there is nothing to display even if this page wanted to.
@@ -31,6 +32,7 @@ if str(_ROOT) not in sys.path:
 
 from ai.config import get_settings  # noqa: E402
 from ai.logging_config import get_logger  # noqa: E402
+from frontend.live_pose import render_live_pose  # noqa: E402
 
 logger = get_logger(__name__)
 
@@ -48,7 +50,7 @@ DEFAULT_API_URL = os.environ.get("FALLGUARD_API_URL", f"http://localhost:{settin
 # --------------------------------------------------------------------------- #
 # API client
 # --------------------------------------------------------------------------- #
-@st.cache_data(ttl=2.0, show_spinner=False)
+@st.cache_data(ttl=1.0, show_spinner=False)
 def fetch_status(api_url: str) -> dict[str, Any] | None:
     """GET /status. Returns ``None`` when the backend is unreachable."""
     try:
@@ -60,7 +62,7 @@ def fetch_status(api_url: str) -> dict[str, Any] | None:
         return None
 
 
-@st.cache_data(ttl=2.0, show_spinner=False)
+@st.cache_data(ttl=1.0, show_spinner=False)
 def fetch_events(api_url: str, limit: int = 50) -> list[dict[str, Any]]:
     """GET /events. An unreachable backend yields an empty list, not an exception."""
     try:
@@ -74,7 +76,7 @@ def fetch_events(api_url: str, limit: int = 50) -> list[dict[str, Any]]:
         return []
 
 
-@st.cache_data(ttl=2.0, show_spinner=False)
+@st.cache_data(ttl=1.0, show_spinner=False)
 def fetch_pose(api_url: str) -> dict[str, Any] | None:
     """GET /pose/latest -- landmarks only, never video."""
     try:
@@ -102,7 +104,7 @@ with st.sidebar:
 
     api_url = st.text_input("Backend URL", value=DEFAULT_API_URL, help="Base URL of the FastAPI server")
     auto_refresh = st.checkbox("Auto refresh", value=True)
-    refresh_interval = st.slider("Refresh interval (s)", 1, 30, 3)
+    refresh_interval = st.slider("Refresh interval (s)", 1, 30, 1)
     limit = st.slider("Events to show", 5, 200, 50, step=5)
     st.divider()
     if st.button("Refresh now", use_container_width=True):
@@ -135,10 +137,8 @@ def render_live_panels(api_url: str, limit: int) -> None:
     the fragment is always in control of the refresh cadence.
     """
     status = fetch_status(api_url)
-    header, subheader = st.columns([3, 2])
-    with header:
-        st.title("FallGuard AI")
-    with subheader:
+    _, badge = st.columns([3, 2])
+    with badge:
         st.metric("Backend", "ONLINE" if status else "OFFLINE")
         st.caption(api_url)
 
@@ -193,49 +193,41 @@ def render_live_panels(api_url: str, limit: int) -> None:
     # -- live prediction -------------------------------------------------- #
     st.subheader("Live prediction")
     last = status.get("last_prediction")
-    left, right = st.columns([3, 2])
 
-    with left:
-        if not last:
-            st.info(
-                "No prediction yet. Enable the camera monitor "
-                "(`FALLGUARD_ENABLE_MONITOR=true`) or post landmarks to `/predict`."
-            )
-        elif last.get("event_confirmed"):
-            st.error("### \u26A0 FALL DETECTED")
-            st.write(
-                f"Event `{str(last.get('event_id', ''))[:12]}` confirmed at "
-                f"{last.get('timestamp')} on camera `{last.get('camera_id')}`."
-            )
-        else:
-            st.info(f"### Activity: {last.get('prediction', 'UNKNOWN')}")
+    if not last:
+        st.info(
+            "No prediction yet. Enable the camera monitor "
+            "(`FALLGUARD_ENABLE_MONITOR=true`) or post landmarks to `/predict`."
+        )
+    elif last.get("event_confirmed"):
+        st.error("### \u26A0 FALL DETECTED")
+        st.write(
+            f"Event `{str(last.get('event_id', ''))[:12]}` confirmed at "
+            f"{last.get('timestamp')} on camera `{last.get('camera_id')}`."
+        )
+    else:
+        st.info(f"### Activity: {last.get('prediction', 'UNKNOWN')}")
 
-        if last:
-            confidence = float(last.get("confidence", 0.0))
-            st.progress(min(max(confidence, 0.0), 1.0))
-            metric_cols = st.columns(3)
-            metric_cols[0].metric("Confidence", f"{confidence:.1%}")
-            metric_cols[1].metric("Sequence", "READY" if last.get("sequence_ready") else "BUFFERING")
-            metric_cols[2].metric("Pose", "DETECTED" if last.get("pose_detected") else "NO POSE")
+    if last:
+        confidence = float(last.get("confidence", 0.0))
+        st.progress(min(max(confidence, 0.0), 1.0))
+        metric_cols = st.columns(3)
+        metric_cols[0].metric("Confidence", f"{confidence:.1%}")
+        metric_cols[1].metric("Sequence", "READY" if last.get("sequence_ready") else "BUFFERING")
+        metric_cols[2].metric("Pose", "DETECTED" if last.get("pose_detected") else "NO POSE")
 
-    with right:
-        st.markdown("**Pose skeleton (privacy-preserving view)**")
-        pose = fetch_pose(api_url)
-        if pose and pose.get("landmarks"):
-            from frontend.skeleton import render_skeleton_figure, skeleton_summary
+    # The canvas above is the visual; this keeps the joint counts readable as text.
+    pose = fetch_pose(api_url)
+    if pose and pose.get("landmarks"):
+        from frontend.skeleton import skeleton_summary
 
-            state = str((last or {}).get("prediction", "normal")).lower()
-            figure = render_skeleton_figure(
-                pose["landmarks"], state=state, title=f"Camera {pose.get('camera_id', '?')}"
-            )
-            st.pyplot(figure, width="stretch")
-            summary = skeleton_summary(pose["landmarks"])
-            st.caption(
-                f"{summary['detected_joints']}/{summary['landmarks']} joints · "
-                f"mean visibility {summary['mean_visibility']:.2f} · no video displayed"
-            )
-        else:
-            st.caption("No pose available. The camera monitor may be disabled.")
+        summary = skeleton_summary(pose["landmarks"])
+        st.caption(
+            f"Pose: {summary['detected_joints']}/{summary['landmarks']} joints · "
+            f"mean visibility {summary['mean_visibility']:.2f} · skeleton only, no video"
+        )
+    else:
+        st.caption("No pose available. The camera monitor may be disabled.")
 
     # -- event history ---------------------------------------------------- #
     st.subheader("Event history")
@@ -284,6 +276,17 @@ def render_live_panels(api_url: str, limit: int) -> None:
 # --------------------------------------------------------------------------- #
 # Main
 # --------------------------------------------------------------------------- #
+st.title("FallGuard AI")
+st.caption(
+    f"Live skeleton from `{api_url}` · browser-side updates at ~10 Hz · "
+    "landmarks only, never video"
+)
+# Rendered once, outside the refresh fragment: the viewer keeps its own 10 Hz poll, so
+# the page timer cannot reload its iframe every second.
+render_live_pose(api_url)
+st.divider()
+
+
 @st.fragment(run_every=refresh_interval)
 def _live_panels() -> None:
     render_live_panels(api_url, limit)

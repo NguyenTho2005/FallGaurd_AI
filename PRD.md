@@ -146,7 +146,7 @@ Priority: **M** = must-have for the MVP, **S** = should-have, **C** = could-have
 | FR-14 | SMS alert | C | ❌ | Telegram only |
 | FR-15 | Mobile app | C | ❌ | Streamlit web dashboard |
 | FR-16 | Event analytics / counters | S | ✅ | `/status`, repository summary |
-| FR-17 | Privacy mode: skeleton only, no footage | M | ✅ | `/pose/latest`, `frontend/skeleton.py` |
+| FR-17 | Privacy mode: skeleton only, no footage | M | ✅ | `/pose/latest`, `frontend/live_pose.py` |
 | FR-18 | System health endpoint with no I/O | S | ✅ | `GET /health` |
 | FR-19 | Video → landmark extraction CLI | S | ✅ | `scripts/extract_landmarks.py` |
 | FR-20 | Validation-only threshold tuning CLI | S | ✅ | `scripts/tune_threshold.py` |
@@ -213,7 +213,7 @@ These are hard invariants. A change that violates one is a defect, not a trade-o
    writes frames. The only video writer in the repository belongs to the *synthetic* sample
    generator, which draws a fictional stick figure.
 2. **Skeleton-first UI.** `/pose/latest` returns landmark coordinates and connections only. The
-   dashboard renders a matplotlib skeleton; it never displays footage.
+   dashboard renders a browser-side canvas skeleton (~10 Hz); it never displays footage.
 3. **No face or identity recognition.** No embedding, no face crop, no name, no biometric match.
 4. **Metadata-only persistence.** The SQLite `fall_events` table stores event id, timestamp,
    camera id, prediction, confidences, status, window size, source, notification flag and note.
@@ -262,7 +262,7 @@ Streamlit dashboard (skeleton only)
 |---|---|---|
 | `ai/` | pose, preprocessing, models, sequence, detection, training, evaluation | third-party libraries only |
 | `backend/` | FastAPI, SQLite store, Telegram transport, service wiring | `ai`, third-party |
-| `frontend/` | Streamlit dashboard, skeleton renderer | `ai` (config only), HTTP to `backend` |
+| `frontend/` | Streamlit dashboard, live skeleton viewer | `ai` (config only), HTTP to `backend` |
 | `scripts/` | CLI entry points | `ai`, `backend` |
 | `tests/` | unit, integration, API, slow model tests | all of the above |
 

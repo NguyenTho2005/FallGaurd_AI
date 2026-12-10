@@ -76,10 +76,9 @@ def render_skeleton_figure(
 ):
     """Return a matplotlib figure of a pose skeleton.
 
-    Deliberately implemented with matplotlib rather than a canvas widget: it keeps the
-    dependency list unchanged, it renders reliably on a headless server, and it draws
-    *only* skeleton coordinates -- so the default visualisation never contains pixels
-    from the camera.
+    Kept as the server-side/headless renderer (notebooks, report figures, tests). The live
+    dashboard uses :mod:`frontend.live_pose`, which streams the same landmarks in the
+    browser at ~10 Hz; both draw *only* skeleton coordinates, never camera pixels.
     """
     import matplotlib
 

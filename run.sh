@@ -77,17 +77,65 @@ wait_for_backend() {
     echo "         Check its output above for an error." >&2
 }
 
+port_in_use() {
+    (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null
+}
+
+require_free_port() {
+    local port="$1"
+    if port_in_use "$port"; then
+        echo "ERROR: port $port is already in use, so the demo cannot start cleanly." >&2
+        echo "       Stop the old process (Ctrl-C in its terminal), or inspect it with:" >&2
+        echo "         ss -ltnp | grep ':$port'" >&2
+        exit 1
+    fi
+}
+
+wait_for_dashboard() {
+    local port="${1:-8501}"
+    for _ in $(seq 1 90); do
+        if curl -fsS -m 2 "http://localhost:$port/_stcore/health" >/dev/null 2>&1; then
+            return 0
+        fi
+        sleep 1
+    done
+    return 1
+}
+
+open_browser_when_ready() {
+    [[ "${FALLGUARD_DEMO_NO_BROWSER:-0}" == "1" ]] && return 0
+    [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]] || return 0
+    command -v xdg-open >/dev/null 2>&1 || return 0
+    wait_for_dashboard 8501 || return 0
+    xdg-open "http://localhost:8501" >/dev/null 2>&1 || true
+}
+
 launch_stack() {
     local port="${FALLGUARD_API_PORT:-8000}"
-    "$PY" -m uvicorn backend.main:app --host 0.0.0.0 --port "$port" &
+    local dashboard_port=8501
+
+    require_free_port "$port"
+    require_free_port "$dashboard_port"
+
+    # --no-access-log keeps the console readable: the dashboard polls every second.
+    "$PY" -m uvicorn backend.main:app --host 0.0.0.0 --port "$port" --no-access-log &
     BACKEND_PID=$!
+    BROWSER_PID=""
     # Ctrl-C must take down the dashboard too, otherwise it lingers holding port 8501.
-    trap 'kill "$BACKEND_PID" 2>/dev/null || true' EXIT INT TERM
+    trap 'kill "$BACKEND_PID" 2>/dev/null || true; if [[ -n "$BROWSER_PID" ]]; then kill "$BROWSER_PID" 2>/dev/null || true; fi' EXIT INT TERM
     wait_for_backend "$port"
+
+    # The dashboard reads this so a non-default API port still works.
+    export FALLGUARD_API_URL="${FALLGUARD_API_URL:-http://localhost:$port}"
+    open_browser_when_ready &
+    BROWSER_PID=$!
     echo
+    # fileWatcherType=none avoids re-runs when the demo writes its SQLite file;
+    # toolbarMode=minimal hides Streamlit's developer chrome during a defense.
     "$PY" -m streamlit run frontend/streamlit_app.py \
-        --server.address 0.0.0.0 --server.port 8501 \
-        --server.headless true --browser.gatherUsageStats false
+        --server.address 0.0.0.0 --server.port "$dashboard_port" \
+        --server.headless true --browser.gatherUsageStats false \
+        --server.fileWatcherType none --client.toolbarMode minimal
 }
 
 cmd="${1:-demo}"
@@ -139,14 +187,43 @@ case "$cmd" in
             echo "       Set FALLGUARD_DEMO_SOURCE=/path/to/clip.avi to override." >&2
             exit 1
         fi
+        pose_asset="${FALLGUARD_POSE_MODEL_PATH:-ai/pose/mediapipe_models/pose_landmarker_lite.task}"
+        if [[ ! -f "$pose_asset" ]]; then
+            echo "ERROR: MediaPipe pose asset missing: $pose_asset" >&2
+            echo "       Run: ./run.sh setup" >&2
+            exit 1
+        fi
+
+        # Fail before touching anything: a second instance must not reset the demo database
+        # that the already-running instance is using.
+        require_free_port "${FALLGUARD_API_PORT:-8000}"
+        require_free_port 8501
+
+        # A clean, predictable store for the demo. Kept separate from data/fallguard.db so a
+        # rehearsal never leaves test events in the real database. Set FALLGUARD_DEMO_DB to
+        # keep events across restarts.
+        if [[ -z "${FALLGUARD_DEMO_DB:-}" ]]; then
+            export FALLGUARD_DB_PATH="data/demo.db"
+            rm -f data/demo.db data/demo.db-wal data/demo.db-shm
+            events_note="fresh (data/demo.db)"
+        else
+            export FALLGUARD_DB_PATH="$FALLGUARD_DEMO_DB"
+            events_note="$FALLGUARD_DEMO_DB (kept)"
+        fi
+
+        tg_mode="$("$PY" -c 'from ai.config import get_settings; s = get_settings(); print("LIVE (dry_run=false)" if (s.telegram_configured and not s.telegram_dry_run) else "dry-run (no network send)")' 2>/dev/null || echo "unknown")"
 
         echo "Model:     $FALLGUARD_MODEL_PATH"
         echo "Threshold: $FALLGUARD_CONFIDENCE_THRESHOLD (validation-selected on CAUCAFall)"
         echo "Source:    $FALLGUARD_CAMERA_SOURCE (replayed at native FPS, loops on EOF)"
+        echo "Events:    $events_note"
+        echo "Telegram:  $tg_mode"
         echo "Privacy:   FALLGUARD_STORE_RAW_VIDEO=$FALLGUARD_STORE_RAW_VIDEO"
         echo
         echo "The clip is 400 frames; on CPU a full pass takes ~40-60 s (6.8 FPS measured),"
         echo "then the clip loops. First event typically appears 20-35 s in."
+        echo
+        echo "The dashboard opens automatically when it is ready (disable: FALLGUARD_DEMO_NO_BROWSER=1)."
         echo "Dashboard: http://localhost:8501"
         echo "API docs:  http://localhost:8000/docs"
         echo "Press Ctrl-C to stop both."

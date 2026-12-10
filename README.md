@@ -588,14 +588,17 @@ streamlit run frontend/streamlit_app.py
 
 | Panel | Contents |
 |---|---|
+| **Live skeleton** | Browser-side canvas that polls `/pose/latest` at ~10 Hz and auto-fits the figure |
 | **System status** | `System / Camera / Model` and the pose-detection rate, exactly as specified |
-| **Live prediction** | `Activity: NORMAL \| FALL`, confidence bar, sequence state, pose state, and a **skeleton** |
+| **Live prediction** | `Activity: NORMAL \| FALL`, confidence bar, sequence state, pose state |
 | **Event history** | Timestamp, prediction, confidence, camera, status, alerted, event id. Acknowledge inline |
 | **Privacy** | What is stored, what is never stored, and the non-medical disclaimer |
 
-The live panels refresh via `st.fragment(run_every=…)`, which re-runs the panels on a
-timer **without blocking the script thread**. The skeleton is drawn with matplotlib from
-landmark coordinates; the dashboard never displays camera footage.
+The status panels refresh via `st.fragment(run_every=1)`, which re-runs them on a timer
+**without blocking the script thread**. The skeleton itself is rendered once and then
+updated in the browser (`frontend/live_pose.py`), so it moves at ~10 Hz instead of once
+per Streamlit re-run. Both draw landmark coordinates only; the dashboard never displays
+camera footage.
 
 Point it at a different backend with the sidebar field or `FALLGUARD_API_URL`.
 
@@ -819,7 +822,8 @@ fallguard-ai/
 │   └── database/           #   SQLite event repository
 ├── frontend/
 │   ├── streamlit_app.py    #   dashboard
-│   └── skeleton.py         #   matplotlib skeleton renderer
+│   ├── live_pose.py        #   browser canvas skeleton (~10 Hz, auto-fit)
+│   └── skeleton.py         #   matplotlib skeleton renderer (headless/tests)
 ├── data/{raw,processed,samples}/
 ├── models/                 # checkpoints (git-ignored) + README
 ├── reports/                # evaluation output (git-ignored)

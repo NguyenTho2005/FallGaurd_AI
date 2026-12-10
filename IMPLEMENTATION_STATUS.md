@@ -155,7 +155,7 @@ green-field build.
 | Credential redaction | Every handler filters tokens, in messages, args and exception text |
 | Chat-id masking | Last four characters only |
 | Dashboard | Status, live prediction, event history, privacy — all panels verified |
-| **Skeleton by default** | matplotlib renderer; the UI never shows footage |
+| **Skeleton by default** | browser-side canvas (`frontend/live_pose.py`, ~10 Hz); the UI never shows footage |
 | Non-blocking refresh | `st.fragment(run_every=…)` instead of `sleep()` + `rerun()` |
 | Acknowledgement | Inline from the history table |
 | Offline path | Renders a clear error instead of crashing |

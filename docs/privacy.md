@@ -73,7 +73,7 @@ All of these are derived metadata. None identify a person, and none contain imag
 | Datasets are not committed | `.gitignore` excludes `data/raw/*`, `*.mp4`, `*.avi`, `*.npy` | — |
 | Checkpoints are not committed | `.gitignore` excludes `models/*.keras` and sidecars | — |
 | Clients cannot obtain imagery | `/pose/latest` returns coordinates, not pixels | `test_pose_latest_returns_landmarks_only` |
-| The UI defaults to a skeleton | `render_skeleton_figure` draws landmarks only | `test_dashboard.py` |
+| The UI defaults to a skeleton | `frontend/live_pose.py` draws landmarks only, in the browser | `test_dashboard.py` |
 | The posture is auditable | `GET /status` publishes the privacy posture | `test_status_reports_the_privacy_posture` |
 | Credentials never leak | redaction filter on every log handler | `test_alerts.py` |
 

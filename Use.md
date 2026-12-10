@@ -62,6 +62,7 @@ source .venv/bin/activate
 ./run.sh demo
 
 # Demo dự phòng khi không có webcam: checkpoint thật + clip benchmark (xem §14)
+# Một lệnh duy nhất: backend + dashboard + tự mở trình duyệt
 ./run.sh demo-backup
 
 # API FastAPI
@@ -617,6 +618,15 @@ FALLGUARD_DEMO_SOURCE=/duong/dan/clip.mp4 ./run.sh demo-backup
 
 Hành vi cần biết:
 
+- Đây là **một lệnh duy nhất** cho buổi bảo vệ: nó chạy backend + dashboard trong cùng
+  terminal, tự mở `http://localhost:8501` khi dashboard sẵn sàng (tắt bằng
+  `FALLGUARD_DEMO_NO_BROWSER=1`), và `Ctrl-C` tắt cả hai.
+- Nếu cổng 8000/8501 đang bị chiếm, lệnh **dừng ngay trước khi xoá DB** và in PID/port
+  đang giữ cổng, nên chạy hai instance không làm mất event của instance đang chạy.
+- Mỗi lần chạy dùng `data/demo.db` mới (không đụng `data/fallguard.db`); đặt
+  `FALLGUARD_DEMO_DB=/path/demo.db` nếu muốn giữ event qua các lần chạy.
+- Dashboard cập nhật số liệu mỗi 1 s; skeleton được vẽ trong trình duyệt ở ~10 Hz và tự
+  phóng to (auto-fit) để nhìn rõ trên máy chiếu.
 - Clip được replay đúng FPS gốc (monitor có pacing), và **tự lặp lại** sau khi hết clip
   (nguồn camera mở lại sau ~5 s), nên buổi demo không bị "đứng hình".
 - Ở ~7 FPS inference, một lượt 400 frame mất khoảng 1 phút; monitor bỏ frame cũ khi lag
