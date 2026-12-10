@@ -29,7 +29,7 @@ from ai.logging_config import get_logger
 
 logger = get_logger(__name__)
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _CREATE_TABLE = """
 CREATE TABLE IF NOT EXISTS fall_events (
@@ -44,7 +44,20 @@ CREATE TABLE IF NOT EXISTS fall_events (
     source          TEXT    NOT NULL DEFAULT '',
     notified        INTEGER NOT NULL DEFAULT 0,
     note            TEXT    NOT NULL DEFAULT '',
-    created_at      TEXT    NOT NULL
+    created_at      TEXT    NOT NULL,
+    updated_at      TEXT    NOT NULL DEFAULT ''
+)
+"""
+
+#: Status transitions, recorded by :meth:`EventRepository.update_status`.
+_CREATE_AUDIT_TABLE = """
+CREATE TABLE IF NOT EXISTS event_audit_log (
+    audit_id   INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id   TEXT    NOT NULL REFERENCES fall_events(event_id) ON DELETE CASCADE,
+    old_status TEXT    NOT NULL,
+    new_status TEXT    NOT NULL,
+    note       TEXT    NOT NULL DEFAULT '',
+    changed_at TEXT    NOT NULL
 )
 """
 
@@ -52,6 +65,7 @@ _CREATE_INDEXES = (
     "CREATE INDEX IF NOT EXISTS idx_events_timestamp ON fall_events (timestamp DESC)",
     "CREATE INDEX IF NOT EXISTS idx_events_camera ON fall_events (camera_id)",
     "CREATE INDEX IF NOT EXISTS idx_events_status ON fall_events (status)",
+    "CREATE INDEX IF NOT EXISTS idx_audit_event ON event_audit_log (event_id, changed_at)",
 )
 
 
@@ -84,9 +98,30 @@ class EventRepository:
             self._connection.execute("PRAGMA journal_mode=WAL")
             self._connection.execute("PRAGMA foreign_keys=ON")
             self._connection.execute(_CREATE_TABLE)
+            self._migrate()
+            self._connection.execute(_CREATE_AUDIT_TABLE)
             for statement in _CREATE_INDEXES:
                 self._connection.execute(statement)
             self._connection.commit()
+
+    def _migrate(self) -> None:
+        """Add columns introduced after v1 without losing an existing database.
+
+        SQLite has no ``ADD COLUMN IF NOT EXISTS``, so the column list is inspected
+        first. Existing rows get ``updated_at = created_at``; new rows always write it.
+        """
+        columns = {
+            row["name"]
+            for row in self._connection.execute("PRAGMA table_info(fall_events)").fetchall()
+        }
+        if "updated_at" not in columns:
+            logger.info("Migrating fall_events: adding updated_at (schema v1 -> v2)")
+            self._connection.execute(
+                "ALTER TABLE fall_events ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''"
+            )
+        self._connection.execute(
+            "UPDATE fall_events SET updated_at = created_at WHERE updated_at = ''"
+        )
 
     @contextmanager
     def _cursor(self) -> Iterator[sqlite3.Cursor]:
@@ -119,8 +154,9 @@ class EventRepository:
                 """
                 INSERT OR REPLACE INTO fall_events (
                     event_id, timestamp, camera_id, prediction, confidence,
-                    peak_confidence, status, window_frames, source, notified, note, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    peak_confidence, status, window_frames, source, notified, note,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     event.event_id,
@@ -135,6 +171,7 @@ class EventRepository:
                     1 if event.notified else 0,
                     event.note,
                     created_at,
+                    created_at,
                 ),
             )
         logger.info(
@@ -148,23 +185,74 @@ class EventRepository:
         self, event_id: str, status: EventStatus | str, *, notified: bool | None = None,
         note: str | None = None,
     ) -> bool:
-        """Update an event's status. Returns ``False`` when the id is unknown."""
+        """Update an event's status and append an audit row. Returns ``False`` if unknown."""
         value = status.value if isinstance(status, EventStatus) else str(status)
-        assignments = ["status = ?"]
-        parameters: list[Any] = [value]
-        if notified is not None:
-            assignments.append("notified = ?")
-            parameters.append(1 if notified else 0)
-        if note is not None:
-            assignments.append("note = ?")
-            parameters.append(note)
-        parameters.append(event_id)
+        changed_at = _utc_now()
         with self._cursor() as cursor:
+            cursor.execute(
+                "SELECT status, note FROM fall_events WHERE event_id = ?", (event_id,)
+            )
+            existing = cursor.fetchone()
+            if existing is None:
+                return False
+            old_status = str(existing["status"])
+            old_note = str(existing["note"])
+
+            assignments = ["status = ?", "updated_at = ?"]
+            parameters: list[Any] = [value, changed_at]
+            if notified is not None:
+                assignments.append("notified = ?")
+                parameters.append(1 if notified else 0)
+            if note is not None:
+                assignments.append("note = ?")
+                parameters.append(note)
+            parameters.append(event_id)
             cursor.execute(
                 f"UPDATE fall_events SET {', '.join(assignments)} WHERE event_id = ?",
                 parameters,
             )
-            return cursor.rowcount > 0
+            if cursor.rowcount == 0:  # pragma: no cover - deleted concurrently
+                return False
+            cursor.execute(
+                """
+                INSERT INTO event_audit_log
+                    (event_id, old_status, new_status, note, changed_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    event_id,
+                    old_status,
+                    value,
+                    note if note is not None else old_note,
+                    changed_at,
+                ),
+            )
+            return True
+
+    def list_audit(self, event_id: str, *, limit: int = 100) -> list[dict[str, Any]]:
+        """Return the status-transition log for one event, oldest first."""
+        if limit < 1 or limit > 1000:
+            raise ValueError(f"limit must be between 1 and 1000, got {limit}")
+        with self._cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT audit_id, event_id, old_status, new_status, note, changed_at
+                FROM event_audit_log WHERE event_id = ?
+                ORDER BY audit_id ASC LIMIT ?
+                """,
+                (event_id, int(limit)),
+            )
+            return [
+                {
+                    "audit_id": int(row["audit_id"]),
+                    "event_id": row["event_id"],
+                    "old_status": row["old_status"],
+                    "new_status": row["new_status"],
+                    "note": row["note"],
+                    "changed_at": row["changed_at"],
+                }
+                for row in cursor.fetchall()
+            ]
 
     def delete(self, event_id: str) -> bool:
         with self._cursor() as cursor:
@@ -296,6 +384,7 @@ def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
         "notified": bool(row["notified"]),
         "note": row["note"],
         "created_at": row["created_at"],
+        "updated_at": row["updated_at"] or row["created_at"],
     }
 
 

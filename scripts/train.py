@@ -50,8 +50,14 @@ from ai.training.trainer import InsufficientDataError, train_model  # noqa: E402
 logger = get_logger(__name__)
 
 
-def collect_dataset(data_dir: Path, sequence_length: int, stride: int | None) -> WindowedDataset:
-    """Load ``.npy`` landmark files and window them."""
+def collect_dataset(
+    data_dir: Path, sequence_length: int, stride: int | None
+) -> tuple[WindowedDataset, list, PosePreprocessor]:
+    """Load ``.npy`` landmark files and window them.
+
+    The raw samples and the preprocessor are returned as well: augmentation has to run on
+    raw landmarks **after** the split, so the trainer needs both.
+    """
     settings = get_settings()
     preprocessor = PosePreprocessor.from_settings(settings)
     samples = load_npy_samples(data_dir)
@@ -65,12 +71,13 @@ def collect_dataset(data_dir: Path, sequence_length: int, stride: int | None) ->
     logger.info(
         "Loaded %d recording(s) across %d group(s)", len(samples), len(groups)
     )
-    return build_windows(
+    dataset = build_windows(
         samples, preprocessor, sequence_length=sequence_length, stride=stride
     )
+    return dataset, samples, preprocessor
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     settings = get_settings()
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -88,14 +95,20 @@ def main() -> int:
     parser.add_argument("--sequence-length", type=int, default=None)
     parser.add_argument("--stride", type=int, default=None, help="window stride in frames")
     parser.add_argument("--no-evaluate", action="store_true", help="skip test-split scoring")
+    parser.add_argument(
+        "--augment", action="store_true",
+        help="augment the training split only (mirror/jitter/dropout/speed; off by default)",
+    )
     parser.add_argument("--quiet", action="store_true", help="verbose=0 for Keras")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     configure_logging()
     if args.sequence_length:
         settings.sequence_length = args.sequence_length
     if args.batch_size:
         settings.batch_size = args.batch_size
+    if args.augment:
+        settings.augment_training = True
 
     if args.synthetic:
         data_dir = Path(settings.processed_dir) / "synthetic"
@@ -114,7 +127,9 @@ def main() -> int:
         data_dir = Path(args.data) if args.data else Path(settings.processed_dir)
 
     try:
-        dataset = collect_dataset(data_dir, settings.sequence_length, args.stride)
+        dataset, samples, preprocessor = collect_dataset(
+            data_dir, settings.sequence_length, args.stride
+        )
     except InsufficientDataError as exc:
         logger.error("%s", exc)
         return 1
@@ -136,6 +151,9 @@ def main() -> int:
             evaluate=not args.no_evaluate,
             epochs=args.epochs,
             verbose=0 if args.quiet else 1,
+            samples=samples,
+            preprocessor=preprocessor,
+            window_stride=args.stride,
         )
     except InsufficientDataError as exc:
         logger.error("Training aborted: %s", exc)

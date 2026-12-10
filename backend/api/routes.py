@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, sta
 from ai.logging_config import get_logger
 from backend.api.schemas import (
     ErrorResponse,
+    EventAuditResponse,
     EventListResponse,
     EventResponse,
     EventStatusUpdate,
@@ -237,6 +238,31 @@ def get_event(
             status_code=status.HTTP_404_NOT_FOUND, detail=f"event '{event_id}' not found"
         )
     return EventResponse(**row)
+
+
+@router.get(
+    "/events/{event_id}/audit",
+    response_model=EventAuditResponse,
+    responses={404: {"model": ErrorResponse}},
+    summary="Status-transition history for one event",
+    tags=["events"],
+)
+def get_event_audit(
+    service: ServiceDep,
+    event_id: Annotated[str, Path(min_length=1, max_length=64)],
+    limit: Annotated[int, Query(ge=1, le=1000)] = 100,
+) -> EventAuditResponse:
+    """Return the audit trail, oldest transition first.
+
+    The endpoint is additive: existing clients keep the same ``EventResponse`` contract
+    and simply ignore the new ``updated_at`` field.
+    """
+    if service.repository.get(event_id) is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=f"event '{event_id}' not found"
+        )
+    entries = service.repository.list_audit(event_id, limit=limit)
+    return EventAuditResponse(event_id=event_id, total=len(entries), entries=entries)
 
 
 @router.patch(

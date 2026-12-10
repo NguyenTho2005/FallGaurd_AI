@@ -63,6 +63,9 @@ class PipelineStatus(BaseModel):
     sequence_ready: bool
     missing_ratio: float
     pose_estimator_available: bool
+    monitor_queue_size: int = 0
+    monitor_queue_depth: int = 0
+    monitor_dropped_frames: int = 0
 
 
 class StatusResponse(BaseModel):
@@ -151,6 +154,26 @@ class EventResponse(BaseModel):
     notified: bool
     note: str
     created_at: str
+    updated_at: str = ""
+
+
+class EventAuditEntry(BaseModel):
+    """One recorded status transition."""
+
+    audit_id: int
+    event_id: str
+    old_status: str
+    new_status: str
+    note: str = ""
+    changed_at: str
+
+
+class EventAuditResponse(BaseModel):
+    """Audit trail for one event, oldest transition first."""
+
+    event_id: str
+    total: int
+    entries: list[EventAuditEntry]
 
 
 class EventListResponse(BaseModel):

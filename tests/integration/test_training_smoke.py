@@ -159,6 +159,61 @@ def test_bilstm_trains_too(settings: Settings, dataset, tmp_path: Path):
     assert metadata["architecture"] == "bilstm"
 
 
+def test_synthetic_training_metadata_reports_synthetic_provenance(settings: Settings,
+                                                                  tmp_path: Path):
+    """A synthetic run must not claim real provenance in its own sidecar.
+
+    Regression test: ``_evaluate_split`` used to call ``compute_metrics`` with its default
+    ``dataset_kind="real"``, so a checkpoint trained on rendered data recorded
+    ``dataset.synthetic = true`` next to ``evaluation.dataset_kind = "real"``.
+    """
+    root = tmp_path / "synthetic_data"
+    (root / "fall").mkdir(parents=True, exist_ok=True)
+    (root / "non_fall").mkdir(parents=True, exist_ok=True)
+    for index in range(4):
+        labels = [0] * 24 + [1] * 16
+        np.save(
+            root / "fall" / f"synthetic_fall_{index}.npy",
+            np.stack([landmark_array(ON_FLOOR if label else STANDING) for label in labels]),
+        )
+        (root / "fall" / f"synthetic_fall_{index}.json").write_text(
+            json.dumps({
+                "label": 1,
+                "group_id": f"synthetic_fall_{index}",
+                "frame_labels": labels,
+            }),
+            encoding="utf-8",
+        )
+        np.save(
+            root / "non_fall" / f"synthetic_normal_{index}.npy",
+            np.stack([landmark_array(STANDING) for _ in range(40)]),
+        )
+        (root / "non_fall" / f"synthetic_normal_{index}.json").write_text(
+            json.dumps({"label": 0, "group_id": f"synthetic_normal_{index}"}),
+            encoding="utf-8",
+        )
+
+    samples = load_npy_samples(root)
+    preprocessor = PosePreprocessor.from_settings(settings)
+    dataset = build_windows(samples, preprocessor, sequence_length=8, stride=4)
+
+    settings.sequence_length = 8
+    settings.epochs = 2
+    settings.batch_size = 8
+    settings.test_split = 0.25
+    settings.validation_split = 0.25
+    result = train_model(
+        dataset, settings=settings, model_path=tmp_path / "models" / "synthetic.keras",
+        verbose=0,
+    )
+
+    metadata = json.loads(result.metadata_path.read_text(encoding="utf-8"))
+    assert metadata["dataset"]["synthetic"] is True
+    assert result.evaluation is not None
+    assert result.evaluation["dataset_kind"] == "synthetic"
+    assert metadata["evaluation"]["dataset_kind"] == "synthetic"
+
+
 def test_empty_dataset_is_rejected_with_guidance(settings: Settings, tmp_path: Path):
     preprocessor = PosePreprocessor.from_settings(settings)
     empty = build_windows([], preprocessor, sequence_length=8)
@@ -196,3 +251,45 @@ def test_single_group_dataset_reports_that_no_metrics_were_produced(settings: Se
     assert any("no test metrics" in message for message in result.messages)
     metadata = json.loads(result.metadata_path.read_text(encoding="utf-8"))
     assert metadata["evaluation"] is None
+
+
+def test_augmentation_touches_only_the_training_groups(settings: Settings, tmp_path: Path):
+    """Augmentation runs after the group split and never reaches val/test."""
+    root = tmp_path / "data"
+    _write_dataset(root)
+    samples = load_npy_samples(root)
+    preprocessor = PosePreprocessor.from_settings(settings)
+    dataset = build_windows(
+        samples, preprocessor, sequence_length=SEQUENCE_LENGTH, stride=4
+    )
+
+    settings.sequence_length = SEQUENCE_LENGTH
+    settings.epochs = 2
+    settings.batch_size = 8
+    settings.augment_training = True
+    settings.augment_copies = 1
+    output = tmp_path / "models" / "augmented.keras"
+
+    result = train_model(
+        dataset,
+        settings=settings,
+        model_path=output,
+        verbose=0,
+        samples=samples,
+        preprocessor=preprocessor,
+        window_stride=4,
+    )
+    assert output.is_file()
+
+    metadata = json.loads(result.metadata_path.read_text(encoding="utf-8"))
+    augmentation = metadata["augmentation"]
+    assert augmentation["applied"] is True
+    assert augmentation["train_windows_after"] > augmentation["train_windows_before"]
+
+    train_groups = set(augmentation["train_groups"])
+    splits = split_dataset(dataset, settings)
+    val_groups = {str(group) for group in splits["val"].groups}
+    test_groups = {str(group) for group in splits["test"].groups}
+    assert train_groups.isdisjoint(val_groups)
+    assert train_groups.isdisjoint(test_groups)
+

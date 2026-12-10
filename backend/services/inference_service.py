@@ -15,6 +15,7 @@ must never lose the event.
 from __future__ import annotations
 
 import threading
+import time
 from typing import Any, Callable
 
 import numpy as np
@@ -135,12 +136,23 @@ class InferenceService:
                 "cooldown_seconds": settings.cooldown_seconds,
                 "max_missing_ratio": settings.max_missing_ratio,
                 "store_raw_video": settings.store_raw_video,
+                "monitor_queue_size": settings.monitor_queue_size,
             },
             "telegram": self.alerter.status(),
             "alerts": {"sent": self.alerts_sent, "failed": self.alerts_failed},
             "events": self.repository.summary(),
-            **self.pipeline.status(),
+            **self._status_with_monitor(),
         }
+
+    def _status_with_monitor(self) -> dict[str, Any]:
+        payload = self.pipeline.status()
+        monitor = self.monitor
+        pipeline = payload.get("pipeline", {})
+        pipeline["monitor_queue_size"] = int(self._settings.monitor_queue_size)
+        pipeline["monitor_queue_depth"] = monitor.queue_depth if monitor is not None else 0
+        pipeline["monitor_dropped_frames"] = monitor.dropped_frames if monitor is not None else 0
+        payload["pipeline"] = pipeline
+        return payload
 
     def _camera_connected(self) -> bool:
         if self.monitor is not None and self.monitor.is_running:
@@ -226,6 +238,10 @@ class CameraMonitor:
 
     Off by default (``FALLGUARD_ENABLE_MONITOR``). It exists so a deployment can run the
     whole system as one process; the MVP API is happy without it.
+
+    Capture and inference are decoupled by a bounded queue. When inference lags behind
+    capture the **oldest queued frame** is discarded, so real-time latency never grows
+    without bound. Dropped frames are counted but never written to disk.
     """
 
     def __init__(
@@ -236,40 +252,65 @@ class CameraMonitor:
         path: str | None = None,
         settings: Settings | None = None,
         on_error: Callable[[Exception], None] | None = None,
+        queue_size: int | None = None,
     ) -> None:
+        from collections import deque
+
         self._service = service
         self._settings = settings or get_settings()
         self._source_kind = source_kind
         self._path = path
         self._on_error = on_error
-        self._thread: threading.Thread | None = None
+        self._queue_size = max(1, int(queue_size or self._settings.monitor_queue_size))
+        self._queue: deque = deque()
+        self._queue_lock = threading.Lock()
+        self._frame_available = threading.Condition(self._queue_lock)
+        self._capture_thread: threading.Thread | None = None
+        self._worker_thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._source: Any | None = None
         self.frames = 0
         self.errors = 0
+        self.dropped_frames = 0
 
     @property
     def is_running(self) -> bool:
-        return self._thread is not None and self._thread.is_alive()
+        threads = (self._capture_thread, self._worker_thread)
+        return any(thread is not None and thread.is_alive() for thread in threads)
 
     @property
     def source_connected(self) -> bool:
         return bool(getattr(self._source, "is_connected", False))
 
+    @property
+    def queue_depth(self) -> int:
+        with self._queue_lock:
+            return len(self._queue)
+
     def start(self) -> None:
         if self.is_running:
             return
         self._stop.clear()
-        self._thread = threading.Thread(
-            target=self._run, name="fallguard-camera-monitor", daemon=True
+        self._capture_thread = threading.Thread(
+            target=self._capture_loop, name="fallguard-monitor-capture", daemon=True
         )
-        self._thread.start()
+        self._worker_thread = threading.Thread(
+            target=self._worker_loop, name="fallguard-monitor-worker", daemon=True
+        )
+        self._capture_thread.start()
+        self._worker_thread.start()
 
     def stop(self, timeout: float = 5.0) -> None:
         self._stop.set()
-        thread, self._thread = self._thread, None
-        if thread is not None and thread.is_alive():
-            thread.join(timeout=timeout)
+        with self._frame_available:
+            self._frame_available.notify_all()
+        for attr in ("_capture_thread", "_worker_thread"):
+            thread = getattr(self, attr)
+            if thread is not None and thread.is_alive():
+                thread.join(timeout=timeout)
+            setattr(self, attr, None)
+        with self._queue_lock:
+            self._queue.clear()
         if self._source is not None:
             try:
                 self._source.close()
@@ -277,7 +318,29 @@ class CameraMonitor:
                 logger.warning("Error closing the monitor source", exc_info=True)
             self._source = None
 
-    def _run(self) -> None:  # pragma: no cover - exercised only with a live source
+    def _enqueue(self, source_frame: Any) -> None:
+        with self._frame_available:
+            if len(self._queue) >= self._queue_size:
+                # Drop the oldest queued frame; the newest capture stays representative of
+                # "now", which matters more than replaying stale motion for fall detection.
+                self._queue.popleft()
+                self.dropped_frames += 1
+                logger.debug(
+                    "Monitor queue full (%d): dropped oldest queued frame (total dropped=%d)",
+                    self._queue_size, self.dropped_frames,
+                )
+            self._queue.append(source_frame)
+            self._frame_available.notify()
+
+    def _dequeue(self) -> Any | None:
+        with self._frame_available:
+            while not self._queue and not self._stop.is_set():
+                self._frame_available.wait(timeout=0.25)
+            if not self._queue:
+                return None
+            return self._queue.popleft()
+
+    def _capture_loop(self) -> None:  # pragma: no cover - exercised via integration paths
         from ai.sources.video_source import build_source
 
         try:
@@ -287,11 +350,24 @@ class CameraMonitor:
         except Exception as exc:
             self.errors += 1
             logger.error("Monitor could not open source %r: %s", self._source_kind, exc)
+            self._stop.set()
+            with self._frame_available:
+                self._frame_available.notify_all()
             if self._on_error:
                 self._on_error(exc)
             return
 
-        logger.info("Monitor thread started (source=%s)", self._source_kind)
+        logger.info(
+            "Monitor capture started (source=%s, queue_size=%d)",
+            self._source_kind, self._queue_size,
+        )
+        # Replay a recorded clip at its own frame rate. A webcam already blocks for each
+        # frame, so the measured delay is ~0 there; a video file would otherwise be read
+        # in milliseconds, the bounded queue would drop all but the last two frames and
+        # the pipeline would see a 2-frame "clip". Pacing keeps the captured timeline
+        # faithful without writing anything to disk.
+        last_timestamp: float | None = None
+        last_wall: float | None = None
         try:
             while not self._stop.is_set():
                 try:
@@ -301,13 +377,43 @@ class CameraMonitor:
                     logger.error("Monitor source raised on read: %s", exc, exc_info=True)
                     if self._on_error:
                         self._on_error(exc)
+                    self._stop.set()
+                    with self._frame_available:
+                        self._frame_available.notify_all()
                     break
                 if source_frame is None:
                     if self._source_kind == "camera":
                         self._stop.wait(self._settings.target_fps / 4.0)
                         continue
                     logger.info("Monitor source %r reached end of stream", self._source_kind)
+                    self._stop.set()
+                    with self._frame_available:
+                        self._frame_available.notify_all()
                     break
+
+                now = time.monotonic()
+                if last_timestamp is not None and last_wall is not None:
+                    expected = float(source_frame.timestamp) - last_timestamp
+                    delay = expected - (now - last_wall)
+                    # Cap the wait so a clock discontinuity cannot stall shutdown.
+                    if delay > 0.0 and self._stop.wait(min(delay, 1.0)):
+                        break
+                    now = time.monotonic()
+                last_timestamp = float(source_frame.timestamp)
+                last_wall = now
+                self._enqueue(source_frame)
+        finally:
+            logger.info("Monitor capture finished (dropped=%d)", self.dropped_frames)
+
+    def _worker_loop(self) -> None:  # pragma: no cover - exercised via integration paths
+        logger.info("Monitor worker started")
+        try:
+            while True:
+                source_frame = self._dequeue()
+                if source_frame is None:
+                    if self._stop.is_set() and self.queue_depth == 0:
+                        break
+                    continue
                 try:
                     self._service.process_frame(
                         source_frame.frame,
@@ -320,5 +426,6 @@ class CameraMonitor:
                     logger.error("Monitor failed to process a frame: %s", exc, exc_info=True)
         finally:
             logger.info(
-                "Monitor thread finished after %d frames (%d errors)", self.frames, self.errors
+                "Monitor worker finished after %d frames (%d errors, %d dropped)",
+                self.frames, self.errors, self.dropped_frames,
             )

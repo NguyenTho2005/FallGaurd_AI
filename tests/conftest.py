@@ -29,6 +29,10 @@ os.environ.setdefault("FALLGUARD_MODEL_BACKEND", "mock")
 os.environ.setdefault("FALLGUARD_LOG_LEVEL", "WARNING")
 os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "3")
 os.environ.setdefault("GLOG_minloglevel", "2")
+# The suite asserts the documented defaults, so it must not inherit a developer's .env
+# (which points at the promoted checkpoint for the live demo). A missing env_file is
+# ignored by pydantic-settings, which is exactly what we want here.
+os.environ.setdefault("FALLGUARD_ENV_FILE", str(ROOT / "tests" / ".env.not-loaded"))
 
 from ai.config import Settings, get_settings, reload_settings  # noqa: E402
 from ai.logging_config import configure_logging, silence_external_loggers  # noqa: E402

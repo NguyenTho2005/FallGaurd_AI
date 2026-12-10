@@ -251,6 +251,34 @@ One event, or `404` with `{"detail": "event 'x' not found"}`.
 | `note` | no | ≤ 500 chars |
 
 Returns the updated event, or `404` for an unknown id, `422` for an unknown status.
+The response now also carries `updated_at`; the field is additive, so existing clients keep
+working.
+
+---
+
+## `GET /events/{event_id}/audit`
+
+Returns the status-transition log for one event, oldest first:
+
+```json
+{
+  "event_id": "evt_20260101_0001",
+  "total": 1,
+  "entries": [
+    {
+      "audit_id": 1,
+      "event_id": "evt_20260101_0001",
+      "old_status": "detected",
+      "new_status": "acknowledged",
+      "note": "checked on person, OK",
+      "changed_at": "2026-01-01T00:05:00Z"
+    }
+  ]
+}
+```
+
+`limit` (default 100, max 1000) caps the number of entries. `404` for an unknown event.
+The table is created automatically and existing database files are migrated in place.
 
 ---
 
@@ -312,14 +340,34 @@ Worth alerting on:
 
 ## Security
 
-> **The API has no authentication. Do not expose it to an untrusted network.**
+### API key (optional, off by default)
 
-Before any deployment beyond localhost:
+`FALLGUARD_API_KEY` is empty by default so local development and the test suite work
+without ceremony. When it is set, every endpoint except `/health`, `/` and the docs
+requires the matching header:
 
-* Bind to a private interface, or put it behind a reverse proxy that enforces
-  authentication and TLS.
-* Narrow the CORS policy. It is `allow_origins: ["*"]` because the dashboard is a separate
-  process; restrict it to the dashboard's origin in production.
-* Never commit `.env`. Tokens are read from the environment and are redacted from logs.
+```bash
+curl -H "X-API-Key: $FALLGUARD_API_KEY" http://localhost:8000/events
+```
+
+`OPTIONS` preflight requests are exempt (browsers cannot attach custom headers to them);
+the real request that follows is authenticated. The comparison uses
+`secrets.compare_digest`, and the key is redacted from logs.
+
+### CORS
+
+`FALLGUARD_CORS_ORIGINS` accepts a JSON list or a comma-separated string. The default
+`["*"]` keeps the separate Streamlit dashboard working locally. In production set the
+dashboard's exact origin:
+
+```bash
+FALLGUARD_CORS_ORIGINS=https://dashboard.example
+```
+
+### Network posture
+
+Even with an API key, bind to a private interface or put the service behind a reverse
+proxy that enforces TLS. Never commit `.env`; tokens and keys are read from the
+environment and are redacted from logs.
 
 See [`deployment.md`](deployment.md).

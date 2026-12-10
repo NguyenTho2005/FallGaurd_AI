@@ -53,6 +53,8 @@ models/*.pth
 models/*.ckpt
 models/*.tflite
 models/*.meta.json
+models/**/*.meta.json
+models/**/*.keras
 models/*.npz
 *.keras
 *.h5

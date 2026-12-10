@@ -21,7 +21,7 @@ from __future__ import annotations
 import json
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Iterable, Sequence
 
 import numpy as np
 
@@ -34,6 +34,32 @@ CLASS_NAMES = ("non_fall", "fall")
 
 #: Marks a report as derived from synthetic/rendered data rather than real recordings.
 SYNTHETIC_MARKER = "SYNTHETIC"
+
+#: Substring that marks a *group id* (source recording / subject) as synthetic. Provenance
+#: is derived from the data itself -- the group ids -- and never from a directory path:
+#: ``data/processed`` legitimately holds both real and synthetic recordings.
+SYNTHETIC_GROUP_TOKEN = "synthetic"
+
+
+def is_synthetic_group(group_id: object) -> bool:
+    """``True`` when a group id identifies a synthetic/rendered recording."""
+    return SYNTHETIC_GROUP_TOKEN in str(group_id).lower()
+
+
+def is_synthetic_groups(groups: Iterable[object]) -> bool:
+    """``True`` when any group in an iterable is synthetic."""
+    return any(is_synthetic_group(group) for group in groups)
+
+
+def dataset_kind_from_groups(groups: Iterable[object]) -> str:
+    """Derive the evaluation ``dataset_kind`` from group provenance.
+
+    This is the single definition used by the trainer, the evaluation CLI and the
+    threshold/benchmark tooling, so a checkpoint can never claim ``"real"`` provenance
+    while its own sidecar says the data was synthetic.
+    """
+    return "synthetic" if is_synthetic_groups(groups) else "real"
+
 
 
 @dataclass(slots=True)

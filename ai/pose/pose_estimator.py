@@ -25,6 +25,7 @@ import numpy as np
 from ai.config import Settings, get_settings
 from ai.logging_config import get_logger
 from ai.pose.landmarks import POSE_LANDMARK_COUNT, POSE_LANDMARK_WIDTH, PoseFrame
+from ai.pose.low_light import LowLightEnhancer
 
 logger = get_logger(__name__)
 
@@ -65,6 +66,10 @@ class PoseEstimator:
         self.frames_processed = 0
         self.poses_detected = 0
         self.detector_errors = 0
+        self.frames_enhanced = 0
+        # Optional, off by default. The same instance is used by ingestion and serving,
+        # so enabling it cannot create a train/serve skew.
+        self._low_light = LowLightEnhancer(self._settings)
         self._closed = False
         self._ensure_model()
 
@@ -178,6 +183,15 @@ class PoseEstimator:
     # ------------------------------------------------------------------ #
     # inference
     # ------------------------------------------------------------------ #
+    @property
+    def low_light_enhancer(self) -> LowLightEnhancer:
+        """The optional enhancer, created lazily for stub instances in tests."""
+        enhancer = self.__dict__.get("_low_light")
+        if enhancer is None:
+            enhancer = LowLightEnhancer(self._settings)
+            self._low_light = enhancer
+        return enhancer
+
     def process(self, frame: np.ndarray, *, timestamp: float | None = None,
                 frame_index: int = 0) -> PoseFrame | None:
         """Extract landmarks from a BGR frame.
@@ -200,6 +214,15 @@ class PoseEstimator:
         self.frames_processed += 1
         if frame.dtype != np.uint8:
             frame = np.clip(frame, 0, 255).astype(np.uint8)
+
+        # Optional low-light enhancement, before MediaPipe sees the frame. No-op when
+        # disabled or when the frame is already bright enough.
+        enhancer = self.low_light_enhancer
+        if enhancer.enabled:
+            enhanced = enhancer.enhance(frame)
+            frame = enhanced.frame
+            if enhanced.applied:
+                self.frames_enhanced = getattr(self, "frames_enhanced", 0) + 1
 
         height, width = frame.shape[:2]
         try:

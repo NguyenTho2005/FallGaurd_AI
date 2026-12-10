@@ -17,10 +17,23 @@ from ai.evaluation.evaluate import (
     NoSamplesError,
     classification_report_text,
     compute_metrics,
+    dataset_kind_from_groups,
     evaluate_model,
+    is_synthetic_group,
     plot_confusion_matrix,
     write_report,
 )
+
+
+def test_provenance_is_derived_from_group_ids():
+    """Provenance must come from the data, never from a directory path."""
+    assert dataset_kind_from_groups(["synthetic_fall_01", "synthetic_normal_02"]) == "synthetic"
+    assert dataset_kind_from_groups(["subject01", "subject02"]) == "real"
+    # A single synthetic group taints the whole set: mixed data is not a real benchmark.
+    assert dataset_kind_from_groups(["subject01", "synthetic_demo"]) == "synthetic"
+    assert dataset_kind_from_groups([]) == "real"
+    assert is_synthetic_group("SYNTHETIC_fall") is True
+    assert is_synthetic_group("subject01") is False
 
 
 def test_perfect_predictions():

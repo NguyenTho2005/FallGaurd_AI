@@ -95,5 +95,36 @@ print('evaluation:', m['evaluation'] and m['evaluation']['metrics'])
 "
 ```
 
-`"synthetic": true` means the checkpoint was trained on rendered data and **no benchmark
-exists** for it.
+`"synthetic": true` means the checkpoint was trained on rendered data — it validates the
+pipeline but is **not** a benchmark. The real-data checkpoints are separate files
+(`caucafall_lstm.keras`, `caucafall_bilstm.keras`) whose sidecars carry
+`"synthetic": false` and `"dataset_kind": "real"`.
+
+## Promoting a production checkpoint
+
+`scripts/promote_model.py` trains once on the deterministic group-disjoint split, then
+selects the operating threshold on the **validation** split only, writes it into the sidecar
+under `serving.confidence_threshold`, scores the test split once at that fixed threshold, and
+prints the two `.env` lines to set.
+
+```bash
+./run.sh promote --architecture lstm --epochs 60 \
+  --output models/caucafall_lstm_v2.keras
+```
+
+The sidecar then carries `serving.threshold_source = "validation_best_f1"` and
+`test_at_validation_threshold`, so the number in the report and the number used at serving
+are provably the same.
+
+```dotenv
+FALLGUARD_MODEL_PATH=models/caucafall_lstm_v2.keras
+FALLGUARD_MODEL_METADATA_PATH=models/caucafall_lstm_v2.meta.json
+FALLGUARD_CONFIDENCE_THRESHOLD=<printed by the script>
+```
+
+## Per-fold checkpoints (cross-validation)
+
+`./run.sh caucafall-cv --save-models models/cv_caucafall` writes 15 checkpoints plus sidecars,
+one per fold × model. Each sidecar records the fold's train/val/test subjects and the
+validation-selected threshold. They exist so `./run.sh cross-dataset` can score the exact
+same models on UR Fall — do not treat a single fold checkpoint as a production model.

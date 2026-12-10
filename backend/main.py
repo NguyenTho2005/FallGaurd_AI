@@ -9,6 +9,7 @@ model and the pose estimator are released deterministically.
 from __future__ import annotations
 
 import logging
+import secrets
 from contextlib import asynccontextmanager
 from typing import AsyncIterator
 
@@ -35,6 +36,11 @@ and event metadata are persisted. No face or identity recognition is implemented
 **This is not a medical device.** FallGuard AI flags *possible* fall events for human
 verification; it does not diagnose injuries or replace emergency services.
 """
+
+#: Paths that never require an API key: liveness, the service index and the docs.
+PUBLIC_PATHS: frozenset[str] = frozenset(
+    {"/", "/health", "/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"}
+)
 
 
 @asynccontextmanager
@@ -89,15 +95,47 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     app.state.service = None
 
-    # The dashboard is served separately by Streamlit, so a permissive CORS policy here
-    # only affects local tooling. Bind to specific origins in production.
+    # CORS: ``["*"]`` keeps the local Streamlit dashboard working. Set an explicit
+    # origin list in production (``FALLGUARD_CORS_ORIGINS``).
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
+        allow_origins=list(settings.cors_origins),
         allow_credentials=False,
-        allow_methods=["GET", "POST", "PATCH"],
+        allow_methods=["GET", "POST", "PATCH", "OPTIONS"],
         allow_headers=["*"],
     )
+
+    if settings.api_key:
+        logger.info(
+            "API key authentication is ENABLED; /health, / and the docs remain public"
+        )
+
+        @app.middleware("http")
+        async def require_api_key(request: Request, call_next):
+            """Require ``X-API-Key`` on everything except health, index and docs.
+
+            ``OPTIONS`` is exempt so browser CORS preflight, which cannot carry custom
+            headers, still succeeds; the real request that follows is authenticated.
+            """
+            path = request.url.path.rstrip("/") or "/"
+            if (
+                request.method == "OPTIONS"
+                or path in PUBLIC_PATHS
+                or path.startswith("/docs")
+                or path.startswith("/redoc")
+            ):
+                return await call_next(request)
+            supplied = request.headers.get("x-api-key", "")
+            if not secrets.compare_digest(supplied, settings.api_key):
+                logger.warning(
+                    "Rejected %s %s: missing or invalid X-API-Key", request.method, path
+                )
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "missing or invalid X-API-Key header"},
+                    headers={"WWW-Authenticate": "ApiKey"},
+                )
+            return await call_next(request)
 
     @app.exception_handler(Exception)
     async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
@@ -124,8 +162,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "GET /events",
                 "GET /events/{event_id}",
                 "PATCH /events/{event_id}",
+                "GET /events/{event_id}/audit",
                 "GET /pose/latest",
             ],
+            "auth_required": bool(settings.api_key),
             "disclaimer": (
                 "Prototype fall-event detection. Not a medical device and not a diagnosis."
             ),

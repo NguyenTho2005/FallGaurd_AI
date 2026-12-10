@@ -2,11 +2,18 @@
 
 Features, architectures, and how to train on a real dataset.
 
-> **No benchmark exists in this repository.** The only metrics present were measured on
-> *synthetic rendered data* — a fictional stick figure produced by
-> `ai/pose/synthetic.py`. They validate the software pipeline and say nothing about
-> fall-detection performance on people. See `IMPLEMENTATION_STATUS.md` for the exact
-> numbers and their provenance.
+> **Two kinds of numbers exist in this repository, and they are never mixed.**
+>
+> 1. **Real benchmark** — CAUCAFall v5 (CC BY 4.0), 100 clips / 10 subjects / 19,877 frames,
+>    group-disjoint split. Held-out F1 **0.9474 (LSTM)** / **0.9711 (BiLSTM)** at threshold
+>    0.80, on two well-lit test subjects. The same validation split shows recall **0.46–0.55**
+>    on the 0-lux subject, so the aggregate is an upper bound. Full tables and the schema
+>    proof: [`docs/DATASET_PIPELINE.md`](DATASET_PIPELINE.md).
+> 2. **Synthetic pipeline validation** — a fictional stick figure produced by
+>    `ai/pose/synthetic.py`, artefacts prefixed `SYNTHETIC_`. These validate the software and
+>    say nothing about performance on people.
+>
+> `IMPLEMENTATION_STATUS.md` §5 holds both, clearly separated.
 
 ---
 
@@ -206,6 +213,32 @@ With a per-frame annotation, a window is labelled `1` if at least
 `FALL_LABEL_WINDOW_RATIO` (0.5) of its frames are fall-annotated. The generator emits
 these automatically.
 
+### Augmentation (training split only)
+
+`ai/training/augmentation.py` adds anatomically valid mirroring, coordinate jitter,
+simulated pose dropout and mild temporal speed scaling. It runs on **raw** `(T, 33, 4)`
+landmarks before preprocessing, and only on the training groups **after** the
+group-disjoint split. Validation and test are never augmented.
+
+Enable with `--augment` or `FALLGUARD_AUGMENT_TRAINING=true`; it is off by default for
+backward compatibility. The metadata sidecar records exactly which groups were augmented
+and how many windows were produced, so a run can be audited.
+
+### Low-light preprocessing
+
+`ai/pose/low_light.py` applies LAB-CLAHE and an adaptive gamma lift to dark frames before
+MediaPipe. It lives inside `PoseEstimator`, so ingestion and serving share one path. It is
+**on by default** (`FALLGUARD_LOW_LIGHT_ENHANCEMENT=true`, `FALLGUARD_LOW_LIGHT_THRESHOLD=85`):
+the A/B on CAUCAFall's 0-lux subjects measured **+13.1 pp** pose detection on dark *fall*
+clips with no change on the well-lit control, for ~3.5 ms/frame.
+
+Because the enhancer changes the features the model sees, the promoted checkpoint
+(`models/caucafall_lstm_v2.keras`) is trained on `data/processed/caucafall_enhanced` for exact
+train/serve parity. Feeding a checkpoint trained on original landmarks enhanced frames still
+*helps* on dark subjects (s06 recall +6.15 pp, s08 +14.29 pp — `./run.sh lowlight-parity`), but
+retraining on the enhanced corpus is the consistent choice. Turning the enhancer off is
+supported, not free.
+
 ### Degenerate data
 
 | Situation | Behaviour |
@@ -285,6 +318,19 @@ and measure the operating point, not just the F1.
 
 The honest version of step 6 includes a per-subject breakdown. Aggregate F1 across a
 handful of subjects can hide that the model fails completely on two of them.
+
+### What this repository actually reports
+
+| Evidence | Command | Result |
+|---|---|---|
+| Single subject-disjoint split (s01+s07 held out) | `./run.sh caucafall-evaluate` | F1 0.9474 LSTM / 0.9711 BiLSTM — but two well-lit subjects only |
+| **5-fold Leave-2-Subjects-Out, all 10 subjects** | `./run.sh caucafall-cv` | **F1 0.8832 ± 0.0967** baseline LSTM; worst fold 0.7086 |
+| **Zero-shot external test (UR Fall)** | `./run.sh cross-dataset` | **F1 0.27–0.30**, ROC-AUC 0.61–0.64 — a large, reported domain shift |
+| Promoted checkpoint | `./run.sh promote` | val-selected threshold 0.90; test F1 0.9647 at that threshold |
+| Real CPU throughput | `scripts/benchmark.py --backend keras` | ≈6.8 FPS, 146 ms/frame (5.9–7.4 across runs) |
+
+Quote the 5-fold number, not the single split, and quote the UR Fall number when the question
+is generalisation. They are less flattering and more true.
 
 ---
 

@@ -34,6 +34,19 @@ def test_paths_are_anchored_to_the_project():
     assert settings.db_path == PROJECT_ROOT / "data" / "fallguard.db"
 
 
+def test_relative_path_override_is_anchored_to_the_project():
+    """.env.example ships repo-relative paths; they must not depend on the cwd."""
+    settings = Settings(model_path="models/custom.keras", db_path="data/custom.db")
+    assert settings.model_path == PROJECT_ROOT / "models" / "custom.keras"
+    assert settings.db_path == PROJECT_ROOT / "data" / "custom.db"
+
+
+def test_absolute_path_override_is_left_alone(tmp_path):
+    target = tmp_path / "model.keras"
+    settings = Settings(model_path=target)
+    assert settings.model_path == target
+
+
 def test_telegram_is_not_configured_by_default():
     settings = Settings()
     assert settings.telegram_configured is False

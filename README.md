@@ -18,11 +18,12 @@ Streamlit dashboard.
 
 ## A note on `PRD.md`
 
-`PRD.md` in this repository is **empty (0 bytes)**. The requirements this implementation was
-built against are the detailed specification supplied with the task, and every decision
-derived from it is recorded as an explicit assumption (A1–A14) in
-[`IMPLEMENTATION_PLAN.md §8`](IMPLEMENTATION_PLAN.md#8-assumptions). If a real PRD is
-supplied later, that section is the place to reconcile the two.
+`PRD.md` is now the engineering-facing **Product Requirements Document**, synthesised from
+`IMPLEMENTATION_PLAN.md`, `IMPLEMENTATION_STATUS.md` and `docs/`. The original Vietnamese
+requirements + project-plan document that was supplied later is preserved verbatim at
+[`docs/prd-source-vi.md`](docs/prd-source-vi.md). Every decision that was derived rather than
+specified is recorded as an explicit assumption (A1–A14) in
+[`IMPLEMENTATION_PLAN.md §8`](IMPLEMENTATION_PLAN.md#8-assumptions) and repeated in the PRD.
 
 ---
 
@@ -99,7 +100,26 @@ score. Synthetic results are prefixed `SYNTHETIC_` and carry a note saying so.
 ### Current state
 
 See [`IMPLEMENTATION_STATUS.md`](IMPLEMENTATION_STATUS.md) for a precise breakdown of
-what is complete, partial, and blocked, plus the **only** measured metric numbers.
+what is complete, partial, and blocked, plus every measured number.
+
+**A real benchmark now exists, and it has been widened.** The CAUCAFall v5 corpus (CC BY
+4.0, 100 clips, 10 subjects, 19,877 frames) was downloaded, ingested and evaluated:
+
+* single subject-disjoint split: held-out F1 **0.9474 (LSTM)** / **0.9711 (BiLSTM)** at
+  threshold 0.80 — but only two well-lit test subjects, so treat it as an upper bound;
+* **5-fold Leave-2-Subjects-Out over all 10 subjects: F1 0.8832 ± 0.0967** (baseline LSTM).
+  This is the honest in-domain number. The hard fold (test s08+s03, both dark-ish) drops to
+  F1 ≈ 0.71 / recall ≈ 0.53;
+* **zero-shot external test on UR Fall** (never trained on, never tuned on): F1
+  **0.27–0.30**, ROC-AUC 0.61–0.64. A large domain-shift drop, reported rather than hidden;
+* **low-light enhancement is on by default** after a measured +13.1 pp pose-detection gain on
+  the 0-lux fall clips (60.25 % → 73.38 %), with no change on well-lit scenes;
+* **skeleton augmentation is implemented but off by default** — the 5-fold CV showed no
+  measurable gain (0.8755 vs 0.8832 F1, well inside the ±0.096 fold spread).
+
+Schema proof, per-clip tables and every fold are in
+[`docs/DATASET_PIPELINE.md`](docs/DATASET_PIPELINE.md). Synthetic smoke numbers stay
+prefixed `SYNTHETIC_` and are not a benchmark.
 
 ---
 
@@ -222,6 +242,15 @@ python scripts/demo.py                   # run the full pipeline offline
 `scripts/demo.py` prints a `DEMO MODE` banner and a frame-by-frame trace ending in a
 confirmed fall event, stored in SQLite, with a Telegram alert rendered in dry run.
 
+### Defense backup — real checkpoint, recorded clip, no webcam
+
+```bash
+./run.sh demo-backup      # promoted LSTM v2 + caucafall_400f.avi, backend + dashboard
+```
+
+The clip is replayed at its native FPS, loops when it ends, and Telegram settings still come
+from `.env` (dry run unless configured). See `Use.md` §14.1.
+
 ---
 
 ## 5. Configuration
@@ -275,6 +304,21 @@ Full list with comments: [`.env.example`](.env.example). Source of truth:
 > **The repository ships no dataset.** `scripts/generate_sample_data.py` creates
 > *synthetic* data for pipeline testing only. For any real accuracy claim, supply a real
 > fall dataset — see [`docs/model.md`](docs/model.md).
+
+### Option 0 — CAUCAFall v5 (real, licensed, one command)
+
+The fastest path to a **real** benchmark. CC BY 4.0, 100 clips / 10 subjects / 19,877
+frames, downloaded and ingested by scripts in this repo.
+
+```bash
+./run.sh caucafall-download    # ~136 MB: .avi + .txt only (skips 8.2 GB of redundant PNGs)
+./run.sh caucafall --dry-run   # verify the label schema, no MediaPipe needed
+./run.sh caucafall             # → data/processed/caucafall (~25 min on CPU)
+```
+
+Landmarks only are written; no video or image is persisted. Schema proof, the label-mapping
+evidence and the frame-alignment proof are in
+[`docs/DATASET_PIPELINE.md`](docs/DATASET_PIPELINE.md).
 
 ### Option A — synthetic (smoke test only)
 
@@ -393,6 +437,25 @@ Writes to `reports/`:
 Artefacts derived from synthetic data are prefixed **`SYNTHETIC_`** and embed a note
 stating that the numbers describe the software pipeline, not fall-detection performance.
 
+### Per-subject held-out report (real datasets)
+
+`scripts/evaluate.py` answers "how good is this checkpoint?" for a whole split. For a
+subject-disjoint benchmark that is not enough — an aggregate F1 can hide total failure on
+one person. `scripts/evaluate_caucafall.py` adds:
+
+* a leakage re-check across the three splits;
+* three operating points, all chosen on **validation only**;
+* a **per-subject** table (recall, precision, specificity, TP/FP/TN/FN) for test *and*
+  validation;
+* a rendered Markdown comparison when several checkpoints are supplied.
+
+```bash
+./run.sh caucafall-evaluate --data data/processed/caucafall \
+    --model lstm=models/caucafall_lstm.keras \
+    --model bilstm=models/caucafall_bilstm.keras \
+    --output reports/caucafall_evaluation.json
+```
+
 The evaluator **exits non-zero** rather than reporting a number when:
 
 * there are no test samples,
@@ -401,6 +464,56 @@ The evaluator **exits non-zero** rather than reporting a number when:
 
 If you are reading a metric in this repository, check `dataset_kind` in the JSON before
 quoting it.
+
+### Cross-validation and external validation
+
+A single subject-disjoint split rests on two test subjects. Three additions fix that:
+
+```bash
+# 5-fold Leave-2-Subjects-Out over all 10 CAUCAFall subjects.
+# Every subject is held out exactly once; 6 train / 2 val / 2 test per fold.
+# Also saves the 15 per-fold checkpoints for the external test below.
+./run.sh caucafall-cv --save-models models/cv_caucafall
+
+# Same protocol on the enhanced corpus (train/serve parity): F1 0.8832 -> 0.8990,
+# fold 2 0.7086 -> 0.7391, s08 recall 0.4921 -> 0.6190. Writes a separate report.
+.venv/bin/python scripts/cv_caucafall.py --data data/processed/caucafall_enhanced \
+  --folds 5 --epochs 40 --seed 20240917 \
+  --output reports/caucafall_enhanced_5fold_cv.json \
+  --save-models models/cv_caucafall_enhanced
+
+# Zero-shot external test: those checkpoints on UR Fall, a different room,
+# camera and frame rate. Never trained on, never used to pick a threshold.
+./run.sh urfall-download
+./run.sh urfall
+./run.sh cross-dataset
+
+# Train and promote the final checkpoint, threshold chosen on validation only.
+./run.sh promote --architecture lstm --epochs 60
+```
+
+| Report | Contents |
+|---|---|
+| `reports/caucafall_5fold_cv.{json,md}` | `mean ± std` + per-fold + per-subject metrics for baseline LSTM, augmented LSTM and augmented BiLSTM |
+| `reports/caucafall_enhanced_5fold_cv.{json,md}` | the same protocol on the enhanced corpus (same seed/folds), for train/serve parity |
+| `reports/urfall_external_evaluation.{json,md}` | in-domain vs cross-domain, two label policies, per-fold rows, sequence-level fall detection / ADL false alarms |
+
+The external result is deliberately unflattering: **F1 0.27–0.30** out of domain against
+0.88 in domain. That is the number to quote when someone asks whether this generalises.
+
+### Low-light enhancement
+
+`ai/pose/low_light.py` applies LAB-CLAHE plus an adaptive gamma lift to dark frames before
+MediaPipe. It is **on by default** at threshold 85 because an A/B on the 0-lux CAUCAFall
+subjects measured **+13.1 pp** pose detection on dark *fall* clips with no change on the
+well-lit control and only ~3.5 ms/frame:
+
+```bash
+./run.sh lowlight-ab        # reproduce the OFF vs ON measurement
+./run.sh lowlight-parity    # original vs enhanced landmarks, same held-out checkpoint
+```
+
+Set `FALLGUARD_LOW_LIGHT_ENHANCEMENT=false` to restore the exact pre-enhancement path.
 
 ---
 
@@ -421,6 +534,7 @@ Interactive API docs: <http://localhost:8000/docs>
 | `POST` | `/predict` | Score a frame (send `landmarks`) or the live buffer (send `{}`) |
 | `GET` | `/events` | Stored events, newest first. Filter by `camera_id`, `status` |
 | `GET` | `/events/{event_id}` | One event |
+| `GET` | `/events/{event_id}/audit` | Status-transition history |
 | `PATCH` | `/events/{event_id}` | Acknowledge, or mark as a false positive |
 | `GET` | `/pose/latest` | Latest 33 landmarks — **no pixels** |
 
@@ -548,8 +662,8 @@ notification but can never lose an event. When an alert fails, the event stays
 ## 12. Testing
 
 ```bash
-pytest                 # 356 tests, ~40 s, no GPU, no network
-pytest -m slow         # training/end-to-end runs
+pytest                 # 556 tests, ~48 s, no GPU, no network, no dataset
+pytest -m slow         # 11 training/end-to-end runs
 pytest -m "not slow"   # explicit
 pytest tests/unit -q   # unit only
 ```
@@ -571,6 +685,20 @@ pytest tests/unit -q   # unit only
 | Service | `tests/integration/test_service.py` | persist-then-alert, alert-failure isolation, monitor lifecycle |
 | API | `tests/integration/test_api.py` | all endpoints, validation, 404/409/422, durability across restart |
 | Dashboard | `tests/integration/test_dashboard.py` | real HTTP server, every panel, offline path |
+| Phase-1 scripts | `tests/unit/test_phase1_scripts.py` | extraction CLI, threshold sweep, model comparison, benchmark |
+| CAUCAFall download | `tests/unit/test_download_caucafall.py` | filename parsing, tree reconstruction, `.avi`+`.txt` filter |
+| CAUCAFall ingestion | `tests/unit/test_prepare_caucafall.py` | label mapping, three filename schemes, frame alignment, dropout preservation, train-loader round trip |
+| CAUCAFall evaluation | `tests/unit/test_evaluate_caucafall.py` | sweep maths, per-subject isolation, single-class subjects, SYNTHETIC marking |
+| Low-light enhancement | `tests/unit/test_low_light.py` | luminance maths, disabled = strict no-op, dark-frame lift |
+| Augmentation | `tests/unit/test_augmentation.py` | mirror involution + L/R swap, jitter determinism, dropout bursts, speed resampling, **leakage guard** |
+| Cross-validation | `tests/unit/test_cv.py` | every subject held out exactly once, 6/2/2 split, determinism, `mean ± std` |
+| UR Fall ingestion | `tests/unit/test_urfall.py` | headerless CSV parser, label validation, carry-forward alignment, ADL forced negative, distinct `group_id`s |
+| Audit / migration | `tests/unit/test_repository_audit.py` | `updated_at`, audit ordering, cascade delete, v1 → v2 in-place migration |
+| Cross-dataset eval | `tests/unit/test_cross_dataset.py` | label policies, window alignment, sequence-level metrics |
+| Promotion | `tests/unit/test_promote_model.py` | threshold grid, best-F1 sweep, tie-breaking, single-class split |
+| Low-light A/B | `tests/unit/test_lowlight_ab.py` | nearest-rank percentile, aggregation maths, Markdown rendering |
+| Low-light parity | `tests/unit/test_lowlight_parity.py` | subject filtering, feature-shift maths, Markdown rendering |
+| API hardening | `tests/integration/test_api_hardening.py` | API key 401/200, public paths, CORS allow/deny, preflight exemption, audit endpoint |
 | Training | `tests/integration/test_training_smoke.py` | train → checkpoint → sidecar → reload → serve (`-m slow`) |
 
 The suite never requires a trained checkpoint: it uses `FALLGUARD_MODEL_BACKEND=mock` and
@@ -628,13 +756,22 @@ Read this before drawing any conclusion from a number this repository produces.
 
 ### The model
 
-* **No real dataset is included, and no benchmark has been run.** The only metrics present
-  were measured on *synthetic rendered data* — a fictional stick figure. They validate
-  the software pipeline. They say **nothing** about fall-detection performance on people.
-* A 6-epoch or 150-epoch run on 313 windows is a smoke test. Real evaluation needs a
-  real dataset, multiple subjects, and a subject-disjoint test split.
+* **A real benchmark now exists, but it is narrow.** CAUCAFall v5 (CC BY 4.0), 100 clips /
+  10 subjects / 19,877 frames, group-disjoint split: held-out F1 **0.9474 (LSTM)** /
+  **0.9711 (BiLSTM)** at threshold 0.80. The test split is only **two subjects**, both well
+  lit. On the 0-lux validation subject recall drops to **0.46–0.55** while precision stays
+  ≥ 0.94 — a real, reported recall failure in darkness. Full tables:
+  [`docs/DATASET_PIPELINE.md`](docs/DATASET_PIPELINE.md).
+* Numbers produced from *synthetic rendered data* (a fictional stick figure, artefacts
+  prefixed `SYNTHETIC_`) validate the software pipeline only. They say **nothing** about
+  performance on people, and must never be quoted as a result.
+* A 6-epoch or 150-epoch run on 313 synthetic windows is a smoke test. Real evaluation needs
+  multiple subjects and a subject-disjoint test split — which is now what the CAUCAFall run
+  does, on ten subjects split 6/2/2.
 * Single class only: `FALL` / `NORMAL`. No severity, no recovery detection.
 * The BiLSTM cannot be streamed frame-by-frame, so the default LSTM is the serving path.
+* The default serving checkpoint is still the synthetic one; the real checkpoints are
+  `models/caucafall_lstm.keras` / `models/caucafall_bilstm.keras`.
 
 ### The system
 
@@ -687,10 +824,10 @@ fallguard-ai/
 ├── models/                 # checkpoints (git-ignored) + README
 ├── reports/                # evaluation output (git-ignored)
 ├── tests/
-│   ├── unit/               # 286 tests
-│   └── integration/        # 70 tests + 8 slow
-├── scripts/                # demo, train, evaluate, sample data, model download
-├── docs/                   # architecture, model, api, testing, deployment, privacy
+│   ├── unit/               # 471 tests (470 fast + 1 slow)
+│   └── integration/        # 94 tests (84 fast + 10 slow)
+├── scripts/                # demo, train, evaluate, sample data, model download, caucafall-*
+├── docs/                   # architecture, model, api, testing, deployment, privacy, DATASET_PIPELINE
 ├── IMPLEMENTATION_PLAN.md
 └── IMPLEMENTATION_STATUS.md
 ```
@@ -728,6 +865,8 @@ fallguard-ai/
 | [`docs/testing.md`](docs/testing.md) | Test strategy and how to run each suite |
 | [`docs/deployment.md`](docs/deployment.md) | Deployment, operations, monitoring, security |
 | [`docs/privacy.md`](docs/privacy.md) | Privacy design and operational guidance |
+| [`docs/DATASET_PIPELINE.md`](docs/DATASET_PIPELINE.md) | CAUCAFall v5: verified schema, label/alignment proofs, ingestion, real benchmark results |
+| [`Use.md`](Use.md) | Vietnamese quick-start guide (install → run → real dataset) |
 
 ---
 

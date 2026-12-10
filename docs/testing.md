@@ -29,6 +29,10 @@ pytest tests/integration -q
    behaviour is verified deterministically.
 6. **Isolation.** Every test gets a `Settings` object rooted in `tmp_path`, so nothing
    touches the real `data/` directory.
+7. **No dataset download.** The CAUCAFall tests build a miniature `Subject N/<Activity>/`
+   tree (a real `.avi` written with OpenCV, real `classes.txt` + YOLO label files) in
+   `tmp_path`, so the label-parsing and alignment contracts are verified without network
+   access or the 136 MB download.
 
 ---
 
@@ -48,14 +52,30 @@ tests/
 │   ├── test_dataset.py              # windowing, temporal labels, leakage
 │   ├── test_evaluation.py           # metric maths, refusal to invent numbers
 │   ├── test_pose_and_sources.py     # MediaPipe wrapper, frame sources
-│   └── test_frontend_and_logging.py # skeleton rendering, formatters, redaction
+│   ├── test_frontend_and_logging.py # skeleton rendering, formatters, redaction
+│   ├── test_phase1_scripts.py       # extract CLI, threshold sweep, compare, benchmark
+│   ├── test_download_caucafall.py   # Mendeley plan → Subject N/<Activity>/ tree
+│   ├── test_prepare_caucafall.py    # label mapping, alignment, dropout preservation
+│   ├── test_evaluate_caucafall.py   # per-subject metrics, sweep maths, SYNTHETIC marking
+│   ├── test_low_light.py            # luminance, no-op when disabled, dark-frame lift
+│   ├── test_augmentation.py         # mirror+L/R swap, jitter, dropout, speed, leakage guard
+│   ├── test_cv.py                   # folds hold out every subject once, masks, mean±std
+│   ├── test_urfall.py               # headerless CSV parser, label policy, sidecars
+│   ├── test_repository_audit.py     # updated_at, audit ordering, v1→v2 migration
+│   ├── test_cross_dataset.py        # label policies, window alignment, sequence metrics
+│   ├── test_promote_model.py        # threshold grid and best-F1 sweep
+│   ├── test_lowlight_ab.py          # percentile, aggregation, Markdown
+│   └── test_lowlight_parity.py      # subject filter, feature-shift maths
 └── integration/
     ├── test_pipeline.py             # frame → event, dropouts, callback faults
     ├── test_service.py              # persist-then-alert, monitor lifecycle
     ├── test_api.py                  # every endpoint
+    ├── test_api_hardening.py        # API key, CORS, audit endpoint
     ├── test_dashboard.py            # real HTTP, every panel, offline path
-    └── test_training_smoke.py       # train → checkpoint → reload (marked slow)
+    └── test_training_smoke.py       # train → checkpoint → reload (one test marked slow)
 ```
+
+Current counts: **556 fast, 11 slow** (`pytest` / `pytest -m slow`).
 
 ---
 

@@ -31,7 +31,11 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 from ai.config import get_settings  # noqa: E402
-from ai.evaluation.evaluate import NoSamplesError, evaluate_model  # noqa: E402
+from ai.evaluation.evaluate import (  # noqa: E402
+    NoSamplesError,
+    evaluate_model,
+    is_synthetic_group,
+)
 from ai.logging_config import configure_logging, get_logger  # noqa: E402
 from ai.preprocessing.pose_preprocessor import PosePreprocessor  # noqa: E402
 from ai.training.dataset import (  # noqa: E402
@@ -69,7 +73,9 @@ def main() -> int:
     # Provenance is derived from the data, not from the path: the default directory
     # (data/processed) legitimately contains both real and synthetic subdirectories, so a
     # path check would silently mislabel synthetic results as real benchmarks.
-    is_synthetic = any("synthetic" in sample.group_id.lower() for sample in load_npy_samples(data_dir))
+    is_synthetic = any(
+        is_synthetic_group(sample.group_id) for sample in load_npy_samples(data_dir)
+    )
 
     if args.mock:
         from ai.models.mock_model import MockFallModel
@@ -85,6 +91,9 @@ def main() -> int:
 
         model_path = Path(args.model) if args.model else Path(settings.model_path)
         settings.model_path = model_path
+        sidecar = model_path.with_suffix(".meta.json")
+        if sidecar.is_file():
+            settings.model_metadata_path = sidecar
         try:
             predictor = FallPredictor(settings)
         except (ModelUnavailableError, ModelContractError) as exc:

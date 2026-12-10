@@ -28,13 +28,22 @@ from typing import Any, Sequence
 import numpy as np
 
 from ai.config import Settings, get_settings
+from ai.evaluation.evaluate import dataset_kind_from_groups, is_synthetic_groups
 from ai.logging_config import get_logger
 from ai.models.lstm import Architecture, build_model, model_input_spec
+from ai.pose.landmarks import PoseSample
 from ai.preprocessing.pose_preprocessor import (
     FEATURE_SPEC_VERSION,
     PosePreprocessor,
 )
-from ai.training.dataset import WindowedDataset, class_weights, split_dataset
+from ai.training.augmentation import assert_only_groups, augment_samples
+from ai.training.dataset import (
+    WindowedDataset,
+    build_windows,
+    class_weights,
+    split_dataset,
+    unique_groups,
+)
 
 logger = get_logger(__name__)
 
@@ -83,6 +92,9 @@ def train_model(
     evaluate: bool = True,
     epochs: int | None = None,
     verbose: int = 1,
+    samples: Sequence[PoseSample] | None = None,
+    preprocessor: PosePreprocessor | None = None,
+    window_stride: int | None = None,
 ) -> TrainingResult:
     """Train a fall detector on a windowed dataset and checkpoint it.
 
@@ -96,6 +108,11 @@ def train_model(
         Where to write the checkpoint. Defaults to ``settings.model_path``.
     evaluate:
         Score the held-out test split and record the metrics in the metadata sidecar.
+    samples, preprocessor, window_stride:
+        The raw landmark samples and the preprocessor that produced ``dataset``. They are
+        only needed when ``settings.augment_training`` is on: augmentation must happen on
+        raw ``(T, 33, 4)`` landmarks **after** the group split, then the training windows
+        are rebuilt. Validation and test windows are never rebuilt or augmented.
     """
     settings = settings or get_settings()
     if len(dataset) == 0:
@@ -124,6 +141,66 @@ def train_model(
             "a constant output; metrics will be meaningless."
         )
         logger.warning(messages[-1])
+
+    # ------------------------------------------------------------------ #
+    # augmentation: training groups only, after the group-disjoint split
+    # ------------------------------------------------------------------ #
+    augmentation_info: dict[str, Any] = {"enabled": bool(settings.augment_training), "applied": False}
+    if settings.augment_training:
+        if samples is None or preprocessor is None:
+            message = (
+                "Augmentation was requested but the raw samples/preprocessor were not "
+                "supplied; training on the unaugmented split."
+            )
+            messages.append(message)
+            logger.warning(message)
+        else:
+            train_groups = unique_groups(train_set.groups)
+            allowed = set(train_groups)
+            train_windows_before = len(train_set)
+            train_samples = [sample for sample in samples if str(sample.group_id) in allowed]
+            # Hard invariant: augmentation may never touch val/test groups.
+            assert_only_groups(train_samples, allowed)
+            augmented_samples = augment_samples(
+                train_samples, settings=settings, seed=settings.random_seed
+            )
+            assert_only_groups(augmented_samples, allowed)
+            augmented_train = build_windows(
+                augmented_samples,
+                preprocessor,
+                sequence_length=dataset.sequence_length,
+                stride=window_stride,
+            )
+            if len(augmented_train) < 2:
+                message = (
+                    "Augmentation produced fewer than two training windows; keeping the "
+                    "original training split."
+                )
+                messages.append(message)
+                logger.warning(message)
+            else:
+                train_set = augmented_train
+                augmentation_info = {
+                    "enabled": True,
+                    "applied": True,
+                    "source_samples": len(train_samples),
+                    "augmented_samples": len(augmented_samples),
+                    "copies_per_sample": int(settings.augment_copies),
+                    "train_windows_before": int(train_windows_before),
+                    "train_windows_after": int(len(train_set)),
+                    "train_groups": train_groups,
+                    "probability": float(settings.augment_probability),
+                    "jitter_std": float(settings.augment_jitter_std),
+                    "dropout_probability": float(settings.augment_dropout_probability),
+                    "speed_range": [float(settings.augment_speed_min), float(settings.augment_speed_max)],
+                }
+                message = (
+                    f"Augmented the training split: {len(train_samples)} -> "
+                    f"{len(augmented_samples)} samples, {len(train_set)} windows. "
+                    "Validation/test untouched."
+                )
+                messages.append(message)
+                logger.info(message)
 
     keras = _require_keras()
     np.random.seed(settings.random_seed)
@@ -198,6 +275,7 @@ def train_model(
         history=history,
         evaluation=evaluation,
         messages=messages,
+        augmentation=augmentation_info,
     )
     metadata_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
     logger.info("Saved serving metadata to %s", metadata_path)
@@ -248,7 +326,15 @@ def _evaluate_split(model: Any, test_set: WindowedDataset, settings: Settings) -
     probabilities = np.asarray(model.predict(test_set.x, verbose=0)).reshape(-1)
     threshold = float(settings.confidence_threshold)
     predictions = (probabilities >= threshold).astype(int)
-    report = compute_metrics(test_set.y, predictions, threshold=threshold)
+    # Provenance comes from the held-out windows' group ids, exactly as in
+    # scripts/evaluate.py. Passing the default ``dataset_kind="real"`` here was the bug
+    # that made a synthetic checkpoint's sidecar contradict its own dataset block.
+    report = compute_metrics(
+        test_set.y,
+        predictions,
+        threshold=threshold,
+        dataset_kind=dataset_kind_from_groups(test_set.groups),
+    )
     return report.to_dict()
 
 
@@ -262,12 +348,11 @@ def _build_metadata(
     history: dict[str, list[float]],
     evaluation: dict[str, Any] | None,
     messages: Sequence[str],
+    augmentation: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     preprocessor = PosePreprocessor.from_settings(settings)
     sequence_length, feature_dim = model_input_spec(model)
-    is_synthetic = any(
-        str(group).lower().startswith("synthetic") for group in np.unique(dataset.groups)
-    )
+    is_synthetic = is_synthetic_groups(dataset.groups)
     return {
         "created_utc": _utc_now(),
         "app_version": settings.version,
@@ -291,7 +376,15 @@ def _build_metadata(
             "test_split": settings.test_split,
             "validation_split": settings.validation_split,
             "random_seed": settings.random_seed,
+            "augment_training": settings.augment_training,
+            "augment_probability": settings.augment_probability,
+            "augment_jitter_std": settings.augment_jitter_std,
+            "augment_dropout_probability": settings.augment_dropout_probability,
+            "augment_speed_min": settings.augment_speed_min,
+            "augment_speed_max": settings.augment_speed_max,
+            "augment_copies": settings.augment_copies,
         },
+        "augmentation": augmentation or {"enabled": False, "applied": False},
         "serving": {
             "confidence_threshold": settings.confidence_threshold,
             "min_fall_frames": settings.min_fall_frames,

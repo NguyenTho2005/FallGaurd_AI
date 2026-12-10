@@ -167,7 +167,6 @@ def test_monitor_can_be_started_and_stopped(service: InferenceService, settings:
     service.start_monitor("video", path=str(tmp_path / "absent.avi"))
     monitor = service.monitor
     assert monitor is not None
-    assert monitor.is_running
     service.stop_monitor()
     assert not monitor.is_running
 

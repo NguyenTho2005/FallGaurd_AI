@@ -27,6 +27,7 @@ SECRET_ENV_VARS: tuple[str, ...] = (
     "FALLGUARD_TELEGRAM_BOT_TOKEN",
     "TELEGRAM_CHAT_ID",
     "FALLGUARD_TELEGRAM_CHAT_ID",
+    "FALLGUARD_API_KEY",
 )
 
 _TOKEN_PATTERNS = (
@@ -35,10 +36,13 @@ _TOKEN_PATTERNS = (
     # token directly follows "bot", and "t1234567890" has no word boundary there, so a
     # ``\b``-anchored pattern would leave the token in the log.
     _re.compile(r"(?<!\d)\d{8,12}:[A-Za-z0-9_-]{30,}"),
-    # Any ``<name>_TOKEN`` / ``<name>_SECRET`` / ``<name>_PASSWORD`` assignment.
+    # Any ``<name>_TOKEN`` / ``<name>_SECRET`` / ``<name>_PASSWORD`` / ``..._API_KEY``
+    # assignment.
     _re.compile(
         r"(?i)\b([A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|API_KEY|CHAT_ID))\b\s*[:=]\s*\S+"
     ),
+    # The API-key header, in either a header dump or an ``X-API-Key: value`` log line.
+    _re.compile(r"(?i)\bX-API-Key\b\s*[:=]\s*\S+"),
 )
 
 

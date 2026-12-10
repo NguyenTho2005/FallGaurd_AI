@@ -186,9 +186,23 @@ Before you trust the system with a person's safety:
 
 - [ ] `GET /status` shows `model.loaded: true` and `model.backend: "keras"`. If it says
       `mock`, the mock heuristic is running and **no prediction is a trained one**.
-- [ ] `model.path` points at a checkpoint you trained on a **real** dataset.
+- [ ] `model.path` points at a checkpoint you trained on a **real** dataset. The promoted
+      reference checkpoint is `models/caucafall_lstm_v2.keras` (baseline LSTM, threshold 0.90,
+      test F1 0.9647 at that threshold).
+- [ ] `FALLGUARD_CONFIDENCE_THRESHOLD` matches the sidecar's
+      `serving.confidence_threshold`. A mismatch means serving uses a threshold nobody
+      validated.
 - [ ] `reports/` contains a report whose `dataset_kind` is **not** synthetic. If it is, you
-      have no benchmark.
+      have no benchmark. The shipped real reports are `reports/caucafall_evaluation.json`
+      (single split), `reports/caucafall_5fold_cv.json` (all 10 subjects) and
+      `reports/urfall_external_evaluation.json` (cross-dataset). Quote the 5-fold and
+      cross-dataset numbers, not the single split.
+- [ ] You have read the cross-dataset result (**F1 0.27–0.30** on UR Fall) and decided
+      whether that is acceptable for your deployment. It is a large domain shift, not a bug.
+- [ ] If `FALLGUARD_LOW_LIGHT_ENHANCEMENT=true` (the default), the checkpoint was trained on
+      enhanced landmarks (`data/processed/caucafall_enhanced`) — otherwise the model is being
+      served a feature distribution it never saw. `./run.sh lowlight-parity` measures the
+      impact. If you disabled the enhancer, verify recall on your own dark footage.
 - [ ] The false-alarm rate is acceptable **for your environment**, measured over hours of
       real footage — not over a smoke test.
 - [ ] A missed fall is understood and accepted, or mitigated with a second system.
@@ -206,6 +220,11 @@ Before you trust the system with a person's safety:
 - [ ] Log rotation is configured (`FALLGUARD_LOG_FILE`, 5 MB × 3).
 - [ ] The SQLite file is on a backed-up, encrypted volume.
 - [ ] `max_events` suits your retention requirement.
+- [ ] `FALLGUARD_API_KEY` is set if the API is reachable by anything other than
+      localhost, and clients send `X-API-Key`.
+- [ ] `FALLGUARD_CORS_ORIGINS` lists only the dashboard's real origin.
+- [ ] The `event_audit_log` table is included in backups; it is the record of who changed
+      an event's status.
 
 ### Privacy
 

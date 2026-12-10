@@ -267,6 +267,285 @@ def extract_samples_from_videos(
 
 
 # --------------------------------------------------------------------------- #
+# video -> landmark conversion
+# --------------------------------------------------------------------------- #
+@dataclass(frozen=True, slots=True)
+class VideoSpec:
+    """One labelled video to convert into a landmark sample.
+
+    Attributes
+    ----------
+    path:
+        Video file to decode.
+    label:
+        Recording-level label, ``0`` (non-fall) or ``1`` (fall).
+    group_id:
+        Subject / recording identifier. Whole groups are assigned to train/val/test, so
+        this is what keeps one person out of two splits.
+    fall_start_frame / fall_end_frame:
+        Optional per-frame temporal annotation, expressed in **decoded frame indices** of
+        the source clip. When either is supplied the sample carries ``frame_labels`` and a
+        window is labelled by the share of fall frames it contains.
+    source:
+        Human-readable provenance stored in the sidecar (defaults to the file name).
+    """
+
+    path: Path
+    label: int
+    group_id: str
+    fall_start_frame: int | None = None
+    fall_end_frame: int | None = None
+    source: str | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "path", Path(self.path))
+        if int(self.label) not in (0, 1):
+            raise ValueError(f"label must be 0 or 1, got {self.label!r}")
+        group = str(self.group_id).strip()
+        if not group:
+            raise ValueError(f"group_id must not be empty for {self.path}")
+        object.__setattr__(self, "group_id", group)
+        start, end = self.fall_start_frame, self.fall_end_frame
+        for name, value in (("fall_start_frame", start), ("fall_end_frame", end)):
+            if value is not None and int(value) < 0:
+                raise ValueError(f"{name} must be >= 0, got {value}")
+        if start is not None and end is not None and int(end) <= int(start):
+            raise ValueError(
+                f"fall_end_frame ({end}) must be greater than fall_start_frame ({start})"
+            )
+        if start is not None and int(self.label) != 1:
+            raise ValueError(
+                f"a fall span was given for a non-fall clip ({self.path}); label it 1 or "
+                "remove the span"
+            )
+
+    @property
+    def has_fall_span(self) -> bool:
+        return self.fall_start_frame is not None or self.fall_end_frame is not None
+
+
+def build_frame_labels(
+    count: int,
+    fall_start_frame: int | None,
+    fall_end_frame: int | None,
+) -> np.ndarray | None:
+    """Build a per-frame 0/1 annotation for ``count`` extracted frames.
+
+    Returns ``None`` when no span was supplied: the recording-level label then applies to
+    every window. An open-ended span (only a start) runs to the end of the clip.
+    """
+    if fall_start_frame is None and fall_end_frame is None:
+        return None
+    if count < 0:
+        raise ValueError(f"count must be >= 0, got {count}")
+    start = 0 if fall_start_frame is None else int(fall_start_frame)
+    end = int(count) if fall_end_frame is None else int(fall_end_frame)
+    start = max(0, min(start, int(count)))
+    end = max(start, min(end, int(count)))
+    labels = np.zeros(int(count), dtype=np.int64)
+    labels[start:end] = 1
+    return labels
+
+
+def _blank_landmarks() -> np.ndarray:
+    """A zero landmark frame: the representation of "no pose in this frame"."""
+    return np.zeros((POSE_LANDMARK_COUNT, POSE_LANDMARK_WIDTH), dtype=np.float32)
+
+
+def _frame_label_at(spec: VideoSpec, frame_index: int, total_frames: int | None = None) -> int:
+    if not spec.has_fall_span:
+        return int(spec.label)
+    start = 0 if spec.fall_start_frame is None else int(spec.fall_start_frame)
+    if spec.fall_end_frame is None:
+        end = int(total_frames) if total_frames is not None else 1 << 62
+    else:
+        end = int(spec.fall_end_frame)
+    return 1 if start <= int(frame_index) < end else 0
+
+
+def _resample_span_labels(
+    kept_frames: int, decoded_frames: int, spec: VideoSpec
+) -> np.ndarray | None:
+    """Map a decoded-frame span onto the frames that survived pose extraction.
+
+    Only used when missing poses are dropped (the legacy path). Scaling by the retention
+    ratio keeps the fall in roughly the right place instead of shifting it.
+    """
+    if not spec.has_fall_span or kept_frames == 0 or decoded_frames == 0:
+        return None
+    start = 0 if spec.fall_start_frame is None else int(spec.fall_start_frame)
+    end = decoded_frames if spec.fall_end_frame is None else int(spec.fall_end_frame)
+    ratio = kept_frames / decoded_frames
+    start_index = max(0, min(kept_frames, int(round(start * ratio))))
+    end_index = max(start_index, min(kept_frames, int(round(end * ratio))))
+    labels = np.zeros(kept_frames, dtype=np.int64)
+    labels[start_index:end_index] = 1
+    return labels
+
+
+def extract_samples_from_specs(
+    specs: Iterable[VideoSpec],
+    *,
+    settings: Settings | None = None,
+    stride: int = 1,
+    estimator: object | None = None,
+    keep_missing_frames: bool = True,
+    progress: bool = False,
+) -> list[PoseSample]:
+    """Decode each video and extract MediaPipe landmarks.
+
+    Parameters
+    ----------
+    estimator:
+        Optional pre-built pose estimator (anything exposing ``process(frame, ...)``).
+        Injected by tests with a stub, so no MediaPipe asset or GPU is required.
+    keep_missing_frames:
+        When ``True`` (the default, and what real-dataset ingestion needs) a frame with no
+        detectable pose is stored as a zero landmark frame with ``visibility = 0``. That
+        keeps the clip's timeline aligned with ``fall_start_frame`` and lets the model see
+        the dropout. ``False`` reproduces the legacy behaviour of dropping those frames.
+
+    Only landmark coordinates are returned. Frames never leave memory.
+    """
+    from ai.sources.video_source import VideoFileSource
+
+    settings = settings or get_settings()
+    stride = int(stride)
+    if stride < 1:
+        raise ValueError(f"stride must be >= 1, got {stride}")
+
+    owns_estimator = estimator is None
+    if owns_estimator:
+        from ai.pose.pose_estimator import PoseEstimator
+
+        try:
+            estimator = PoseEstimator(settings)
+        except Exception as exc:
+            logger.error("Cannot extract poses from video: %s", exc)
+            return []
+
+    samples: list[PoseSample] = []
+    try:
+        for spec in specs:
+            path = Path(spec.path)
+            if not path.is_file():
+                logger.warning("Video not found: %s; skipping", path)
+                continue
+            frames: list[PoseFrame] = []
+            labels: list[int] | None = [] if spec.has_fall_span else None
+            decoded = 0
+            detected = 0
+            source = VideoFileSource(path, settings)
+            try:
+                while True:
+                    source_frame = source.read()
+                    if source_frame is None:
+                        break
+                    if decoded % stride == 0:
+                        pose = estimator.process(
+                            source_frame.frame,
+                            timestamp=source_frame.timestamp,
+                            frame_index=source_frame.index,
+                        )
+                        if pose is not None:
+                            frames.append(pose)
+                            detected += 1
+                        elif keep_missing_frames:
+                            frames.append(
+                                PoseFrame(
+                                    landmarks=_blank_landmarks(),
+                                    timestamp=float(source_frame.timestamp),
+                                    frame_index=int(source_frame.index),
+                                )
+                            )
+                        if labels is not None:
+                            labels.append(_frame_label_at(spec, source_frame.index, None))
+                    decoded += 1
+            finally:
+                source.close()
+
+            if len(frames) < 2:
+                logger.warning(
+                    "Video %s yielded %d usable frame(s); skipping", path.name, len(frames)
+                )
+                continue
+
+            frame_labels: np.ndarray | None = None
+            if spec.has_fall_span:
+                if keep_missing_frames:
+                    frame_labels = np.asarray(labels or [], dtype=np.int64)
+                else:
+                    frame_labels = _resample_span_labels(len(frames), decoded, spec)
+                if frame_labels is not None and frame_labels.shape[0] != len(frames):
+                    logger.warning(
+                        "Discarding mismatched frame labels for %s (%d vs %d frames)",
+                        path.name, frame_labels.shape[0], len(frames),
+                    )
+                    frame_labels = None
+
+            samples.append(
+                PoseSample(
+                    frames=frames,
+                    label=int(spec.label),
+                    group_id=spec.group_id,
+                    source=str(spec.source or path.name),
+                    frame_labels=frame_labels,
+                )
+            )
+            if progress:
+                rate = detected / max(1, len(frames) if keep_missing_frames else decoded)
+                logger.info(
+                    "Extracted %d frame(s) from %s (%d poses, %.1f%%)",
+                    len(frames), path.name, detected, 100.0 * rate,
+                )
+    finally:
+        if owns_estimator and estimator is not None:
+            close = getattr(estimator, "close", None)
+            if callable(close):
+                close()
+    return samples
+
+
+def extract_samples_from_videos(
+    video_paths: Iterable[Path],
+    labels: dict[str, int] | None = None,
+    *,
+    settings: Settings | None = None,
+    stride: int = 1,
+    progress: bool = False,
+    group_ids: dict[str, str] | None = None,
+    estimator: object | None = None,
+    keep_missing_frames: bool = False,
+) -> list[PoseSample]:
+    """Decode videos and extract MediaPipe landmarks for each frame.
+
+    This is the historical entry point, kept for compatibility. ``labels`` is keyed by
+    file name (missing entries default to a fall label, as before); ``group_ids`` optionally
+    maps a file name to its subject/recording id, defaulting to the file stem.
+
+    For manifest-driven ingestion with temporal annotations, build
+    :class:`VideoSpec` objects and call :func:`extract_samples_from_specs` instead.
+    """
+    settings = settings or get_settings()
+    specs = [
+        VideoSpec(
+            path=Path(video_path),
+            label=1 if labels is None else int(labels.get(Path(video_path).name, 0)),
+            group_id=str((group_ids or {}).get(Path(video_path).name) or Path(video_path).stem),
+        )
+        for video_path in video_paths
+    ]
+    return extract_samples_from_specs(
+        specs,
+        settings=settings,
+        stride=stride,
+        estimator=estimator,
+        keep_missing_frames=keep_missing_frames,
+        progress=progress,
+    )
+
+
+# --------------------------------------------------------------------------- #
 # windowing
 # --------------------------------------------------------------------------- #
 def build_windows(

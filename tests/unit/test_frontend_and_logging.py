@@ -214,3 +214,17 @@ def test_stream_handler_writes_to_stderr(settings: Settings):
         assert all(handler.stream is sys.stderr for handler in stream_handlers)
     finally:
         configure_logging(settings, force=True)
+
+
+def test_mask_secrets_redacts_the_api_key_environment_value(monkeypatch):
+    monkeypatch.setenv("FALLGUARD_API_KEY", "super-secret-key-value")
+    masked = mask_secrets("the key is super-secret-key-value")
+    assert "super-secret-key-value" not in masked
+    assert "***REDACTED***" in masked
+
+
+def test_mask_secrets_redacts_an_x_api_key_header_line():
+    masked = mask_secrets("X-API-Key: abcdef1234567890")
+    assert "abcdef1234567890" not in masked
+    assert "***REDACTED***" in masked
+

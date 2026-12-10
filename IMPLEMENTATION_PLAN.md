@@ -1,9 +1,14 @@
 # FallGuard AI — Implementation Plan
 
-> **Status of source requirements:** `PRD.md` in this repository is **empty (0 bytes)**.
-> The detailed specification supplied with the implementation request is therefore used as the
+> **Status of source requirements:** `PRD.md` was **empty (0 bytes)** when this build started.
+> The detailed specification supplied with the implementation request was therefore used as the
 > authoritative requirements document. All derived decisions are recorded as **assumptions**
 > in section [8. Assumptions](#8-assumptions) and repeated in `docs/` and `IMPLEMENTATION_STATUS.md`.
+>
+> **Update (2026-11-29):** a Vietnamese requirements + project-plan document was supplied
+> afterwards and is preserved verbatim at [`docs/prd-source-vi.md`](docs/prd-source-vi.md).
+> `PRD.md` is now the structured English PRD synthesised from this plan, the status report and
+> `docs/`. The assumptions below remain the record of what was *derived* rather than specified.
 
 ---
 
