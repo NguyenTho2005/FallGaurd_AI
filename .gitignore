@@ -76,6 +76,8 @@ data/samples/*
 data/samples/videos/*
 !data/samples/videos/.gitkeep
 data/*.db
+data/*.db-wal
+data/*.db-shm
 data/*.sqlite
 data/*.sqlite3
 *.mp4
