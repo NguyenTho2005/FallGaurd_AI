@@ -110,6 +110,22 @@ open_browser_when_ready() {
     xdg-open "http://localhost:8501" >/dev/null 2>&1 || true
 }
 
+stop_stack() {
+    local pid
+    for pid in "${BACKEND_PID:-}" "${DASHBOARD_PID:-}" "${BROWSER_PID:-}"; do
+        [[ -n "$pid" ]] && kill "$pid" 2>/dev/null || true
+    done
+    # Ctrl-C normally reaches the whole process group, but `timeout`/IDE stop buttons only
+    # signal this script. Give uvicorn a moment, then guarantee the ports are free.
+    for _ in $(seq 1 10); do
+        kill -0 "${BACKEND_PID:-0}" 2>/dev/null || break
+        sleep 0.3
+    done
+    for pid in "${BACKEND_PID:-}" "${DASHBOARD_PID:-}" "${BROWSER_PID:-}"; do
+        [[ -n "$pid" ]] && kill -9 "$pid" 2>/dev/null || true
+    done
+}
+
 launch_stack() {
     local port="${FALLGUARD_API_PORT:-8000}"
     local dashboard_port=8501
@@ -121,8 +137,9 @@ launch_stack() {
     "$PY" -m uvicorn backend.main:app --host 0.0.0.0 --port "$port" --no-access-log &
     BACKEND_PID=$!
     BROWSER_PID=""
+    DASHBOARD_PID=""
     # Ctrl-C must take down the dashboard too, otherwise it lingers holding port 8501.
-    trap 'kill "$BACKEND_PID" 2>/dev/null || true; if [[ -n "$BROWSER_PID" ]]; then kill "$BROWSER_PID" 2>/dev/null || true; fi' EXIT INT TERM
+    trap 'stop_stack' EXIT INT TERM
     wait_for_backend "$port"
 
     # The dashboard reads this so a non-default API port still works.
@@ -135,7 +152,11 @@ launch_stack() {
     "$PY" -m streamlit run frontend/streamlit_app.py \
         --server.address 0.0.0.0 --server.port "$dashboard_port" \
         --server.headless true --browser.gatherUsageStats false \
-        --server.fileWatcherType none --client.toolbarMode minimal
+        --server.fileWatcherType none --client.toolbarMode minimal &
+    DASHBOARD_PID=$!
+    # Waiting on the background dashboard lets the trap run immediately on Ctrl-C instead
+    # of after the foreground Streamlit process decides to exit.
+    wait "$DASHBOARD_PID"
 }
 
 cmd="${1:-demo}"
