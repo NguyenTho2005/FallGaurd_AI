@@ -161,7 +161,8 @@ FallGuard_AI/
 │   └── alerts/                  # telegram.py (transport+retry) + formatter.py (message)
 ├── frontend/
 │   ├── streamlit_app.py         # dashboard: status / live skeleton / history / ack / privacy
-│   └── skeleton.py              # matplotlib 33-joint renderer (no pixels)
+│   ├── live_pose.py             # browser canvas skeleton (~10 Hz, auto-fit, no pixels)
+│   └── skeleton.py              # matplotlib 33-joint renderer (headless/reports/tests)
 ├── scripts/                     # CLI entry points (see §13)
 │   ├── demo.py                              # offline full-pipeline demo, DEMO MODE banner
 │   ├── generate_sample_data.py              # 18 synthetic recordings + per-frame labels

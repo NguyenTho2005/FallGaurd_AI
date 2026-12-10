@@ -29,7 +29,7 @@ Kiểm tra nhanh:
 ```bash
 source .venv/bin/activate
 python -m compileall ai backend frontend scripts tests
-pytest -q          # 554 passed, 11 deselected (mặc định bỏ slow)
+pytest -q          # 556 passed, 11 deselected (mặc định bỏ slow; tổng 567)
 pytest -m slow -q  # 11 passed
 ```
 
@@ -61,10 +61,6 @@ source .venv/bin/activate
 # Demo offline end-to-end (không cần camera/dataset/checkpoint)
 ./run.sh demo
 
-# Demo dự phòng khi không có webcam: checkpoint thật + clip benchmark (xem §14)
-# Một lệnh duy nhất: backend + dashboard + tự mở trình duyệt
-./run.sh demo-backup
-
 # API FastAPI
 uvicorn backend.main:app --host 0.0.0.0 --port 8000
 # Docs: http://localhost:8000/docs
@@ -75,6 +71,53 @@ streamlit run frontend/streamlit_app.py --server.port 8501
 # Hoặc chạy cả backend + dashboard
 ./run.sh both
 ```
+
+### 4.1. Demo bằng một lệnh (backend + dashboard)
+
+Khi cần demo với checkpoint thật nhưng không có webcam, chỉ cần:
+
+```bash
+./run.sh demo-backup
+```
+
+Lệnh này chạy **cả backend lẫn dashboard trong cùng một terminal**, dùng clip CAUCAFall
+có sẵn làm nguồn camera, rồi tự mở trình duyệt khi dashboard sẵn sàng. `Ctrl-C` tắt cả hai.
+
+Diễn biến bình thường trên CPU (đã đo):
+
+| Thời điểm | Việc xảy ra |
+|---|---|
+| ~10–12 s | Backend healthy (`http://localhost:8000/health`) — lần đầu load model lâu hơn |
+| ~1 s sau đó | Dashboard healthy, trình duyệt tự mở `http://localhost:8501` |
+| ~20–35 s | Event ngã đầu tiên được xác nhận, hiện trong bảng và gửi Telegram (nếu bật) |
+| ~40–60 s | Hết một lượt 400 frame; clip tự lặp lại sau ~5 s, demo không bị đứng hình |
+
+Biến môi trường hữu ích (đặt trước lệnh; **env var thắng `.env`**):
+
+| Biến | Mặc định | Ý nghĩa |
+|---|---|---|
+| `FALLGUARD_DEMO_SOURCE` | `data/raw/benchmarks/caucafall_400f.avi` | Đổi clip demo |
+| `FALLGUARD_DEMO_DB` | `data/demo.db` (xoá mỗi lần chạy) | Giữ event qua các lần chạy nếu trỏ tới file khác |
+| `FALLGUARD_DEMO_NO_BROWSER` | `0` | `1` = không tự mở trình duyệt |
+| `FALLGUARD_TELEGRAM_DRY_RUN` | theo `.env` | `true` = tập dượt im lặng, không gửi Telegram thật |
+
+Ví dụ tập dượt không gửi Telegram và không mở browser:
+
+```bash
+FALLGUARD_TELEGRAM_DRY_RUN=true FALLGUARD_DEMO_NO_BROWSER=1 ./run.sh demo-backup
+```
+
+Sự cố thường gặp:
+
+| Hiện tượng | Nguyên nhân / cách xử lý |
+|---|---|
+| `ERROR: port 8000 is already in use` | Instance cũ chưa tắt. `Ctrl-C` terminal đó, hoặc `ss -ltnp \| grep ':8000'` để tìm PID |
+| Browser không tự mở | Không có `DISPLAY`/`xdg-open`, hoặc đặt `FALLGUARD_DEMO_NO_BROWSER=1`; mở tay `http://localhost:8501` |
+| Dashboard báo OFFLINE | Backend chưa healthy; xem log ngay trên terminal, đợi đủ ~12 s |
+| Skeleton đứng yên | Clip đã hết và đang mở lại (~5 s), hoặc monitor chưa nhận pose; xem `/status` → `frames_processed` |
+| Không thấy event | Clip 400 frame chỉ có một đoạn ngã; đợi hết vòng lặp hoặc kiểm tra `FALLGUARD_CONFIDENCE_THRESHOLD=0.90` |
+
+Chi tiết đầy đủ về demo dự phòng: §14.1.
 
 ## 5. API chính
 
@@ -499,6 +542,10 @@ DB cũ (schema v1) được migrate tại chỗ khi khởi động; không mất
 Mục tiêu: chứng minh pipeline thật (webcam → pose → model → event → Telegram) mà không
 ghi raw video.
 
+> **Không có webcam / muốn demo lặp lại được?** Bỏ qua các bước dựng webcam và dùng
+> §14.1 — `./run.sh demo-backup` chạy backend + dashboard bằng một lệnh. Tóm tắt nhanh
+> và các biến điều khiển nằm ở §4.1.
+
 1. **Chuẩn bị `.env`**
    ```bash
    cp .env.example .env
@@ -554,8 +601,10 @@ ghi raw video.
    ```bash
    ./run.sh dashboard
    # mở http://localhost:8501
+   # hoặc dùng ./run.sh demo-backup để backend + dashboard tự chạy và tự mở browser
    ```
-   Dashboard chỉ vẽ 33 landmark; không có ảnh/video.
+   Dashboard chỉ vẽ 33 landmark; không có ảnh/video. Khung skeleton cập nhật trong
+   trình duyệt ở ~10 Hz và tự phóng to (auto-fit); các ô số liệu refresh mỗi 1 s.
 
 7. **Kích hoạt một event** (người thật nằm xuống trong khung, hoặc dùng buffer)
    ```bash
@@ -587,7 +636,8 @@ ghi raw video.
 
 Dùng khi hội trường không có webcam, webcam lỗi, hoặc cần một buổi demo lặp lại được
 (repeatable) với đúng checkpoint đã promote. Lệnh này chạy **backend thật + dashboard thật**
-với monitor bật, nhưng nguồn camera là clip CAUCAFall có sẵn:
+với monitor bật, nhưng nguồn camera là clip CAUCAFall có sẵn. Tóm tắt một lệnh, timeline
+và các biến điều khiển: §4.1.
 
 ```bash
 ./run.sh demo-backup
