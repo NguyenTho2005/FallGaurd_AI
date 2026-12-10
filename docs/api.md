@@ -61,7 +61,13 @@ Full runtime state. Consumed by the dashboard.
     "checkpoint_present": true,
     "detail": ""
   },
-  "camera": { "id": "camera_01", "source": "0", "connected": false, "monitor_enabled": false },
+  "camera": {
+    "id": "camera_01",
+    "source": "0",
+    "source_label": "webcam 0",
+    "connected": false,
+    "monitor_enabled": false
+  },
   "config": {
     "sequence_length": 30,
     "confidence_threshold": 0.8,
@@ -289,12 +295,16 @@ The latest skeleton — **landmarks only, never pixels**.
 ```json
 {
   "camera_id": "camera_01",
+  "source_label": "webcam 0",
   "landmarks": [[0.5, 0.13, -0.02, 0.99], "…32 more…"],
   "connections": [[11, 12], [11, 13], "…"],
   "frame_index": 142,
   "privacy_note": "Skeleton landmarks only. FallGuard AI does not retain or serve raw video."
 }
 ```
+
+`source_label` is the human-readable camera setting (`webcam 0`, `video file: clip.avi`,
+`network stream`), so a viewer can tell a live camera from a replayed clip at a glance.
 
 Returns `404` before any frame has been processed. Landmarks with visibility below 0.3
 are off-canvas markers, so a client can skip drawing a joint rather than connecting a line

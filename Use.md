@@ -605,6 +605,7 @@ ghi raw video.
    ```
    Dashboard chỉ vẽ 33 landmark; không có ảnh/video. Khung skeleton cập nhật trong
    trình duyệt ở ~10 Hz và tự phóng to (auto-fit); các ô số liệu refresh mỗi 1 s.
+   HUD của khung skeleton ghi rõ nguồn: `webcam 0` hay `video file: caucafall_400f.avi`.
 
 7. **Kích hoạt một event** (người thật nằm xuống trong khung, hoặc dùng buffer)
    ```bash
@@ -676,7 +677,8 @@ Hành vi cần biết:
 - Mỗi lần chạy dùng `data/demo.db` mới (không đụng `data/fallguard.db`); đặt
   `FALLGUARD_DEMO_DB=/path/demo.db` nếu muốn giữ event qua các lần chạy.
 - Dashboard cập nhật số liệu mỗi 1 s; skeleton được vẽ trong trình duyệt ở ~10 Hz và tự
-  phóng to (auto-fit) để nhìn rõ trên máy chiếu.
+  phóng to (auto-fit) để nhìn rõ trên máy chiếu. HUD ghi `video file: caucafall_400f.avi`,
+  khác với `webcam 0` của chế độ camera thật — nhìn HUD là biết đang demo nguồn nào.
 - Clip được replay đúng FPS gốc (monitor có pacing), và **tự lặp lại** sau khi hết clip
   (nguồn camera mở lại sau ~5 s), nên buổi demo không bị "đứng hình".
 - Ở ~7 FPS inference, một lượt 400 frame mất khoảng 1 phút; monitor bỏ frame cũ khi lag

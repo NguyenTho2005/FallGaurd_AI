@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import threading
 import time
+from pathlib import PurePath
 from typing import Any, Callable
 
 import numpy as np
@@ -29,6 +30,24 @@ from backend.alerts.telegram import AlertResult, TelegramAlertSender, build_send
 from backend.database.repository import EventRepository
 
 logger = get_logger(__name__)
+
+
+def describe_camera_source(source: str) -> str:
+    """Human-readable label for the configured camera source.
+
+    ``/status`` exposes the raw value (``"0"`` or a path) because it is the setting;
+    this label lets the dashboard say *webcam 0* vs *video file: clip.avi* without
+    changing the contract or leaking anything about the frames themselves.
+    """
+    value = str(source).strip()
+    if not value:
+        return "unconfigured"
+    if value.isdigit():
+        return f"webcam {value}"
+    lowered = value.lower()
+    if lowered.startswith(("rtsp://", "http://", "https://")):
+        return "network stream"
+    return f"video file: {PurePath(value).name}"
 
 
 class InferenceService:
@@ -126,6 +145,7 @@ class InferenceService:
             "camera": {
                 "id": settings.camera_id,
                 "source": settings.camera_source,
+                "source_label": describe_camera_source(settings.camera_source),
                 "monitor_enabled": settings.enable_monitor,
                 "connected": self._camera_connected(),
             },
@@ -172,6 +192,7 @@ class InferenceService:
             return None
         return {
             "camera_id": self._settings.camera_id,
+            "source_label": describe_camera_source(self._settings.camera_source),
             "landmarks": landmarks,
             "connections": [list(pair) for pair in POSE_CONNECTIONS],
             "frame_index": self.pipeline.last_outcome.frame_index

@@ -158,7 +158,10 @@ def render_live_panels(api_url: str, limit: int) -> None:
     with cols[1]:
         camera = status.get("camera", {})
         st.metric("Camera", "CONNECTED" if camera.get("connected") else "DISCONNECTED")
-        st.caption(f"{camera.get('id', '?')} · `{camera.get('source', '?')}`")
+        st.caption(
+            f"{camera.get('id', '?')} · "
+            f"`{camera.get('source_label') or camera.get('source', '?')}`"
+        )
     with cols[2]:
         model = status.get("model", {})
         st.metric("Model", "LOADED" if model.get("loaded") else "NOT LOADED")

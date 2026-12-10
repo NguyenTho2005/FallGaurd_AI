@@ -38,6 +38,7 @@ class ModelStatus(BaseModel):
 class CameraStatus(BaseModel):
     id: str
     source: str
+    source_label: str = ""
     connected: bool
     monitor_enabled: bool
 
@@ -196,6 +197,7 @@ class PoseResponse(BaseModel):
     """Latest skeleton, for privacy-preserving visualisation."""
 
     camera_id: str
+    source_label: str = ""
     landmarks: list[list[float]]
     connections: list[list[int]]
     frame_index: int

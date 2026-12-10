@@ -74,6 +74,7 @@ _TEMPLATE = r"""
   let changed = 0;
   let rate = 0;
   let camera = "";
+  let source = "";
   let seen = false;
 
   function resize() {
@@ -170,6 +171,7 @@ _TEMPLATE = r"""
   function renderHud() {
     const parts = [];
     if (camera) parts.push(camera);
+    if (source) parts.push(source);
     if (lastFrame !== null) parts.push("frame " + lastFrame);
     if (rate > 0) parts.push("≈" + rate.toFixed(1) + " Hz");
     if (zoom > 1.05) parts.push("auto-fit " + zoom.toFixed(1) + "×");
@@ -196,6 +198,7 @@ _TEMPLATE = r"""
         if (frame !== lastFrame) changed += 1;
         lastFrame = frame;
         camera = data.camera_id || "";
+        source = data.source_label || "";
         lastOkAt = Date.now();
         seen = true;
         draw(data);
