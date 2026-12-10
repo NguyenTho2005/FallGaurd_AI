@@ -274,6 +274,7 @@ tunable — that is what keeps training and inference from drifting apart.
 | `FALLGUARD_CAMERA_SOURCE` | `0` | Webcam index, RTSP URL, or a video path |
 | `FALLGUARD_DB_PATH` | `data/fallguard.db` | SQLite event store |
 | `FALLGUARD_ENABLE_MONITOR` | `false` | Run the camera thread inside the API process |
+| `FALLGUARD_ENABLE_VIDEO_PREVIEW` | `false` | Opt-in RAM-only camera preview; never written to disk |
 | `FALLGUARD_STORE_RAW_VIDEO` | `false` | Kept false always — see [Privacy](#13-privacy) |
 | `FALLGUARD_TELEGRAM_BOT_TOKEN` | *(empty)* | Bot token. Empty ⇒ dry run |
 | `FALLGUARD_TELEGRAM_CHAT_ID` | *(empty)* | Destination chat |
@@ -537,6 +538,7 @@ Interactive API docs: <http://localhost:8000/docs>
 | `GET` | `/events/{event_id}/audit` | Status-transition history |
 | `PATCH` | `/events/{event_id}` | Acknowledge, or mark as a false positive |
 | `GET` | `/pose/latest` | Latest 33 landmarks — **no pixels** |
+| `GET` | `/camera/preview` | Opt-in RAM-only JPEG with skeleton overlay; `403` in privacy mode |
 
 ### Example
 
@@ -589,6 +591,7 @@ streamlit run frontend/streamlit_app.py
 | Panel | Contents |
 |---|---|
 | **Live skeleton** | Browser-side canvas that polls `/pose/latest` at ~10 Hz and auto-fits the figure |
+| **Camera preview (opt-in)** | Sidebar toggle; when the backend enables `FALLGUARD_ENABLE_VIDEO_PREVIEW`, shows a RAM-only JPEG with the skeleton drawn on the exact frame |
 | **System status** | `System / Camera / Model` and the pose-detection rate, exactly as specified |
 | **Live prediction** | `Activity: NORMAL \| FALL`, confidence bar, sequence state, pose state |
 | **Event history** | Timestamp, prediction, confidence, camera, status, alerted, event id. Acknowledge inline |
@@ -597,8 +600,10 @@ streamlit run frontend/streamlit_app.py
 The status panels refresh via `st.fragment(run_every=1)`, which re-runs them on a timer
 **without blocking the script thread**. The skeleton itself is rendered once and then
 updated in the browser (`frontend/live_pose.py`), so it moves at ~10 Hz instead of once
-per Streamlit re-run. Both draw landmark coordinates only; the dashboard never displays
-camera footage.
+per Streamlit re-run. By default both draw landmark coordinates only; the dashboard never
+displays camera footage. The opt-in **Camera + skeleton overlay** mode adds a single
+RAM-only JPEG from `/camera/preview`, and the sidebar can switch back to skeleton-only at
+any time.
 
 Point it at a different backend with the sidebar field or `FALLGUARD_API_URL`.
 
@@ -665,7 +670,7 @@ notification but can never lose an event. When an alert fails, the event stays
 ## 12. Testing
 
 ```bash
-pytest                 # 556 tests, ~48 s, no GPU, no network, no dataset
+pytest                 # 576 tests, ~51 s, no GPU, no network, no dataset
 pytest -m slow         # 11 training/end-to-end runs
 pytest -m "not slow"   # explicit
 pytest tests/unit -q   # unit only

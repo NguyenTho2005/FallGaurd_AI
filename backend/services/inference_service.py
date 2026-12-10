@@ -28,6 +28,7 @@ from ai.logging_config import get_logger
 from ai.pose.landmarks import POSE_CONNECTIONS
 from backend.alerts.telegram import AlertResult, TelegramAlertSender, build_sender
 from backend.database.repository import EventRepository
+from backend.services.preview import PreviewSnapshot
 
 logger = get_logger(__name__)
 
@@ -71,6 +72,10 @@ class InferenceService:
         self._monitor_thread: threading.Thread | None = None
         self._stop_event = threading.Event()
         self._lock = threading.RLock()
+        # One latest frame, only when FALLGUARD_ENABLE_VIDEO_PREVIEW is on. A dedicated
+        # lock keeps a 10 Hz preview read from blocking status/alerts calls.
+        self._preview_lock = threading.Lock()
+        self._preview_snapshot: PreviewSnapshot | None = None
         self.alerts_sent = 0
         self.alerts_failed = 0
 
@@ -117,7 +122,50 @@ class InferenceService:
     def process_frame(
         self, frame: np.ndarray, *, timestamp: float | None = None, frame_index: int = 0
     ) -> PredictionOutcome:
-        return self.pipeline.process_frame(frame, timestamp=timestamp, frame_index=frame_index)
+        outcome = self.pipeline.process_frame(
+            frame, timestamp=timestamp, frame_index=frame_index
+        )
+        if self._settings.enable_video_preview:
+            self._cache_preview(frame, outcome)
+        elif self._preview_snapshot is not None:
+            # Privacy mode may be flipped off between runs; drop any earlier pixels.
+            self._clear_preview()
+        return outcome
+
+    def _cache_preview(self, frame: np.ndarray, outcome: PredictionOutcome) -> None:
+        """Keep exactly one latest frame + its pose in RAM. Never raises into the loop.
+
+        A preview is a convenience: if copying or pose lookup fails, fall detection must
+        continue untouched. The array is copied because video sources may reuse buffers.
+        """
+        try:
+            snapshot = PreviewSnapshot(
+                frame_bgr=frame.copy(),
+                landmarks=self.pipeline.current_pose(),
+                outcome=outcome.to_dict(),
+                frame_index=outcome.frame_index,
+            )
+        except Exception:
+            logger.warning("Could not cache a camera preview frame", exc_info=True)
+            return
+        with self._preview_lock:
+            self._preview_snapshot = snapshot
+
+    def latest_preview(self) -> PreviewSnapshot | None:
+        """Return the latest RAM-only preview snapshot, or ``None`` when disabled/empty."""
+        if not self.video_preview_enabled:
+            return None
+        with self._preview_lock:
+            return self._preview_snapshot
+
+    @property
+    def video_preview_enabled(self) -> bool:
+        """Whether the opt-in camera preview is switched on in settings."""
+        return bool(self._settings.enable_video_preview)
+
+    def _clear_preview(self) -> None:
+        with self._preview_lock:
+            self._preview_snapshot = None
 
     def process_landmarks(
         self, landmarks: np.ndarray | list | None, *, timestamp: float | None = None,
@@ -148,6 +196,7 @@ class InferenceService:
                 "source_label": describe_camera_source(settings.camera_source),
                 "monitor_enabled": settings.enable_monitor,
                 "connected": self._camera_connected(),
+                "video_preview_enabled": settings.enable_video_preview,
             },
             "config": {
                 "sequence_length": settings.sequence_length,
@@ -228,11 +277,13 @@ class InferenceService:
             monitor = self.monitor
         if monitor is not None:
             monitor.stop()
+        self._clear_preview()
         logger.info("Camera monitor stopped")
 
     # ------------------------------------------------------------------ #
     def close(self) -> None:
         self.stop_monitor()
+        self._clear_preview()
         try:
             self.pipeline.close()
         except Exception:  # pragma: no cover - defensive

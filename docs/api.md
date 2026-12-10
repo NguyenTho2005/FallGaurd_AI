@@ -66,7 +66,8 @@ Full runtime state. Consumed by the dashboard.
     "source": "0",
     "source_label": "webcam 0",
     "connected": false,
-    "monitor_enabled": false
+    "monitor_enabled": false,
+    "video_preview_enabled": false
   },
   "config": {
     "sequence_length": 30,
@@ -311,6 +312,32 @@ are off-canvas markers, so a client can skip drawing a joint rather than connect
 to the origin.
 
 This endpoint exists so a dashboard can show posture without receiving imagery.
+
+---
+
+## `GET /camera/preview`
+
+Opt-in, **RAM-only** live preview: one JPEG of the latest frame with the 33-joint skeleton
+drawn on it. Off by default (`FALLGUARD_ENABLE_VIDEO_PREVIEW=false`).
+
+| Query | Default | Meaning |
+|---|---|---|
+| `overlay` | `true` | Draw the skeleton on the person |
+| `mirror` | `true` | Flip image and landmarks together, like a webcam mirror |
+
+```bash
+curl -fsS "http://localhost:8000/camera/preview?overlay=true&mirror=true" \
+  -H "X-API-Key: $FALLGUARD_API_KEY" -o /tmp/preview.jpg
+```
+
+- `200 image/jpeg` — one frame plus `status / p(fall) / frame # / RAM-only` HUD badge.
+- `403` — `"Video preview is disabled (privacy mode)"` (the default posture).
+- `404` — preview is enabled but no frame has been captured yet.
+
+Responses carry `Cache-Control: no-store, no-cache, must-revalidate`. The service keeps
+exactly one frame in memory (overwritten each frame, cleared on stop/close) and the
+renderer encodes a copy; nothing is written to disk. The endpoint is **not** public when
+`FALLGUARD_API_KEY` is set, and `/pose/latest` stays landmarks-only.
 
 ---
 

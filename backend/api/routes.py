@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from typing import Annotated, Any
 
 import numpy as np
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response, status
 
 from ai.logging_config import get_logger
 from backend.api.schemas import (
@@ -22,6 +22,7 @@ from backend.api.schemas import (
     StatusResponse,
 )
 from backend.services.inference_service import InferenceService
+from backend.services.preview import render_preview_jpeg
 
 logger = get_logger(__name__)
 
@@ -315,3 +316,49 @@ def latest_pose(service: ServiceDep) -> PoseResponse:
             detail="no pose has been detected yet; the camera monitor may be disabled",
         )
     return PoseResponse(**payload)
+
+
+# --------------------------------------------------------------------------- #
+# opt-in camera preview (RAM only)
+# --------------------------------------------------------------------------- #
+@router.get(
+    "/camera/preview",
+    summary="Opt-in live camera preview with skeleton overlay (RAM-only)",
+    responses={
+        200: {"content": {"image/jpeg": {}}, "description": "One in-memory JPEG frame"},
+        403: {"model": ErrorResponse, "description": "Preview disabled (privacy mode)"},
+        404: {"model": ErrorResponse, "description": "No frame captured yet"},
+    },
+    tags=["inference"],
+)
+def camera_preview(
+    service: ServiceDep,
+    overlay: bool = Query(default=True, description="Draw the 33-joint skeleton"),
+    mirror: bool = Query(default=True, description="Mirror like a webcam (image + joints)"),
+) -> Response:
+    """Render the latest frame as JPEG, entirely in RAM.
+
+    Off unless ``FALLGUARD_ENABLE_VIDEO_PREVIEW=true``. This is the only endpoint that
+    can return pixels, and it never persists them: the service keeps one frame in memory
+    and the renderer encodes a copy on demand. ``/pose/latest`` remains landmarks-only.
+    """
+    if not service.video_preview_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Video preview is disabled (privacy mode)",
+        )
+    snapshot = service.latest_preview()
+    if snapshot is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No camera frame captured yet",
+        )
+    jpeg = render_preview_jpeg(snapshot, overlay=overlay, mirror=mirror)
+    return Response(
+        content=jpeg,
+        media_type="image/jpeg",
+        headers={
+            "Cache-Control": "no-store, no-cache, must-revalidate",
+            "Pragma": "no-cache",
+        },
+    )

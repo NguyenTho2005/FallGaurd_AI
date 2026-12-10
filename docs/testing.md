@@ -75,7 +75,7 @@ tests/
     └── test_training_smoke.py       # train → checkpoint → reload (one test marked slow)
 ```
 
-Current counts: **556 fast, 11 slow** (`pytest` / `pytest -m slow`).
+Current counts: **576 fast, 11 slow** (`pytest` / `pytest -m slow`).
 
 ---
 

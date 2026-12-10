@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 
+import numpy as np
 import pytest
 
 from ai.config import Settings
 from ai.inference.fall_detector import EventStatus, FallEvent
+from ai.inference.pipeline import PredictionOutcome
 from backend.alerts.telegram import AlertResult
 from backend.services.inference_service import InferenceService
 from tests.conftest import ON_FLOOR, STANDING, landmark_array
@@ -175,3 +177,79 @@ def test_close_is_idempotent(settings: Settings):
     service = InferenceService(settings)
     service.close()
     service.close()
+
+
+# --------------------------------------------------------------------------- #
+# opt-in RAM-only preview cache
+# --------------------------------------------------------------------------- #
+def _outcome(frame_index: int = 1) -> PredictionOutcome:
+    return PredictionOutcome(
+        frame_index=frame_index,
+        timestamp=1.0,
+        pose_detected=True,
+        sequence_ready=False,
+        fall_probability=0.05,
+        prediction="NORMAL",
+        above_threshold=False,
+        event=None,
+        confidence=0.05,
+        camera_id="camera_01",
+    )
+
+
+def _stub_pipeline(service: InferenceService, monkeypatch, *, frame_index: int = 1) -> None:
+    """Replace the heavy stages with a fixed outcome and pose."""
+    landmarks = landmark_array(STANDING).astype(np.float32)
+    monkeypatch.setattr(service.pipeline, "process_frame", lambda *a, **k: _outcome(frame_index))
+    monkeypatch.setattr(service.pipeline, "current_pose", lambda: landmarks)
+
+
+def test_preview_is_not_cached_when_disabled(service: InferenceService, settings: Settings,
+                                             monkeypatch) -> None:
+    assert settings.enable_video_preview is False
+    _stub_pipeline(service, monkeypatch)
+    service.process_frame(np.zeros((48, 64, 3), dtype=np.uint8), frame_index=1)
+
+    assert service.latest_preview() is None
+    assert service.status()["camera"]["video_preview_enabled"] is False
+
+
+def test_preview_keeps_only_the_latest_frame_copy(service: InferenceService, settings: Settings,
+                                                  monkeypatch) -> None:
+    settings.enable_video_preview = True
+    _stub_pipeline(service, monkeypatch, frame_index=7)
+    frame = np.full((48, 64, 3), 10, dtype=np.uint8)
+    service.process_frame(frame, frame_index=7)
+
+    snapshot = service.latest_preview()
+    assert snapshot is not None
+    assert snapshot.frame_index == 7
+    assert snapshot.landmarks is not None and len(snapshot.landmarks) == 33
+
+    # The service must own a copy: mutating the source buffer cannot change the preview.
+    frame[:] = 255
+    assert float(snapshot.frame_bgr.mean()) == 10.0
+
+    # A newer frame overwrites the previous one; no buffer accumulates.
+    _stub_pipeline(service, monkeypatch, frame_index=8)
+    service.process_frame(np.full((48, 64, 3), 20, dtype=np.uint8), frame_index=8)
+    newer = service.latest_preview()
+    assert newer is not None and newer.frame_index == 8
+    assert float(newer.frame_bgr.mean()) == 20.0
+
+
+def test_stopping_the_monitor_and_closing_clear_the_preview(
+    service: InferenceService, settings: Settings, monkeypatch
+) -> None:
+    settings.enable_video_preview = True
+    _stub_pipeline(service, monkeypatch)
+    service.process_frame(np.zeros((48, 64, 3), dtype=np.uint8), frame_index=1)
+    assert service.latest_preview() is not None
+
+    service.stop_monitor()
+    assert service.latest_preview() is None
+
+    service.process_frame(np.zeros((48, 64, 3), dtype=np.uint8), frame_index=2)
+    assert service.latest_preview() is not None
+    service.close()
+    assert service.latest_preview() is None

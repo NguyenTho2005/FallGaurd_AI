@@ -126,6 +126,10 @@ class Settings(BaseSettings):
     cors_origins: Annotated[list[str], NoDecode] = Field(default_factory=lambda: ["*"])
     #: Run the camera monitor thread inside the API process.
     enable_monitor: bool = False
+    #: Opt-in live camera preview rendered **in RAM only** for local calibration/demo.
+    #: Disabled by default so the API never holds frame pixels unless asked. When on,
+    #: only the single latest frame is kept in memory; nothing is ever written to disk.
+    enable_video_preview: bool = False
     #: Bounded capture→inference queue used by the monitor thread. When inference lags,
     #: the oldest queued frame is dropped so real-time latency never grows without bound.
     #: A depth of 2 keeps one frame being inferred and at most one fresh frame waiting.

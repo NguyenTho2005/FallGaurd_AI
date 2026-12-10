@@ -373,7 +373,14 @@ After landmark extraction the frame is never needed and is never retained. There
 code path that writes a frame to disk. `FALLGUARD_STORE_RAW_VIDEO` defaults to `false` and
 is a documented, auditable flag.
 
+The one opt-in exception is the local calibration preview: with
+`FALLGUARD_ENABLE_VIDEO_PREVIEW=true` the service holds exactly one latest frame in RAM
+(overwritten each frame, cleared on stop/close), and `GET /camera/preview` encodes a copy
+on demand with `Cache-Control: no-store`. It is off by default, requires the API key when
+one is configured, and still never touches disk.
+
 `/pose/latest` returns coordinates rather than pixels, so a client can display posture
-without ever receiving imagery. The dashboard draws a skeleton by default.
+without ever receiving imagery. The dashboard draws a skeleton by default; the camera view
+is an explicit sidebar choice that only exists when the backend enables it.
 
 No face or identity recognition is implemented. See [`privacy.md`](privacy.md).

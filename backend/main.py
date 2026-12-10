@@ -164,6 +164,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "PATCH /events/{event_id}",
                 "GET /events/{event_id}/audit",
                 "GET /pose/latest",
+                "GET /camera/preview",
             ],
             "auth_required": bool(settings.api_key),
             "disclaimer": (

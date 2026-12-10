@@ -10,8 +10,10 @@ Panels
 4. **Event history** -- timestamp, prediction, confidence, camera, status.
 5. **Privacy** -- what is stored, and what is deliberately not.
 
-Privacy: the live panel draws a **skeleton**, never camera footage. Raw frames are never
-retained by the backend, so there is nothing to display even if this page wanted to.
+Privacy: the default live panel draws a **skeleton**, never camera footage. Raw frames are
+never retained by the backend. An opt-in local preview
+(``FALLGUARD_ENABLE_VIDEO_PREVIEW=true``) can show one RAM-only frame with the skeleton
+drawn on it; it is never written to disk and can be switched off from the sidebar.
 """
 
 from __future__ import annotations
@@ -106,6 +108,48 @@ with st.sidebar:
     auto_refresh = st.checkbox("Auto refresh", value=True)
     refresh_interval = st.slider("Refresh interval (s)", 1, 30, 1)
     limit = st.slider("Events to show", 5, 200, 50, step=5)
+
+    st.divider()
+    # The toggle is opt-in on the backend first: the sidebar offers the camera view only
+    # when /status says FALLGUARD_ENABLE_VIDEO_PREVIEW=true. The status call is cached
+    # (1 s), so this costs nothing on the normal refresh path.
+    _sidebar_status = fetch_status(api_url) or {}
+    _camera = _sidebar_status.get("camera", {})
+    _preview_enabled = bool(_camera.get("video_preview_enabled"))
+    _view_labels = ["Privacy — skeleton only", "Camera + skeleton overlay"]
+    if _preview_enabled:
+        view_choice = st.radio(
+            "Live view",
+            options=_view_labels,
+            index=1,
+            help=(
+                "Privacy mode draws landmarks only. Camera mode shows one RAM-only frame "
+                "with the skeleton on it; nothing is written to disk."
+            ),
+        )
+        preview_mode = view_choice == _view_labels[1]
+    else:
+        st.radio(
+            "Live view",
+            options=[_view_labels[0]],
+            index=0,
+            disabled=True,
+            help="Enable FALLGUARD_ENABLE_VIDEO_PREVIEW to unlock the camera view.",
+        )
+        preview_mode = False
+        st.caption(
+            "**Privacy mode active.** The backend reports camera preview off "
+            "(`FALLGUARD_ENABLE_VIDEO_PREVIEW=false`), so only skeleton landmarks are "
+            "shown. Set it to `true` and restart the backend to enable the camera view."
+        )
+    mirror_webcam = st.checkbox(
+        "Mirror webcam", value=True, disabled=not preview_mode,
+        help="Flip the image like a mirror; the skeleton flips with it.",
+    )
+    draw_skeleton = st.checkbox(
+        "Draw skeleton on camera", value=True, disabled=not preview_mode,
+        help="Turn off to calibrate the camera view, on to judge overlay alignment.",
+    )
     st.divider()
     if st.button("Refresh now", use_container_width=True):
         clear_caches()
@@ -115,7 +159,8 @@ with st.sidebar:
     st.markdown(
         """
         **Privacy**
-        - Skeleton data only. Raw video is never stored.
+        - Skeleton data only by default. Raw video is never stored.
+        - Camera preview is opt-in, RAM-only, and off unless the backend enables it.
         - No face or identity recognition.
         - Events are metadata: time, camera, confidence, status.
         """
@@ -280,13 +325,26 @@ def render_live_panels(api_url: str, limit: int) -> None:
 # Main
 # --------------------------------------------------------------------------- #
 st.title("FallGuard AI")
-st.caption(
-    f"Live skeleton from `{api_url}` · browser-side updates at ~10 Hz · "
-    "landmarks only, never video"
-)
+if preview_mode:
+    st.caption(
+        f"Live camera + skeleton from `{api_url}` · ~10 Hz browser updates · "
+        "**RAM-only preview, never saved**"
+    )
+else:
+    st.caption(
+        f"Live skeleton from `{api_url}` · browser-side updates at ~10 Hz · "
+        "landmarks only, never video"
+    )
 # Rendered once, outside the refresh fragment: the viewer keeps its own 10 Hz poll, so
 # the page timer cannot reload its iframe every second.
-render_live_pose(api_url)
+render_live_pose(
+    api_url,
+    mode="preview" if preview_mode else "skeleton",
+    source_label=str(_camera.get("source_label", "")),
+    api_key=settings.api_key,
+    mirror=mirror_webcam,
+    overlay=draw_skeleton,
+)
 st.divider()
 
 
@@ -321,7 +379,8 @@ def render_privacy_footer(api_url: str) -> None:
 |---|---|
 | Skeleton landmarks | In memory only, for live display |
 | Event metadata (time, camera, confidence, status) | Yes, in `{settings.db_path}` |
-| Raw video / images | **Never** |
+| Raw video / images on disk | **Never** |
+| Opt-in camera preview | One frame in RAM, never saved |
 | Face or identity recognition | **Not implemented** |
 
 {privacy.get('retention', '')}

@@ -41,6 +41,7 @@ class CameraStatus(BaseModel):
     source_label: str = ""
     connected: bool
     monitor_enabled: bool
+    video_preview_enabled: bool = False
 
 
 class TelegramStatus(BaseModel):

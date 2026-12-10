@@ -29,7 +29,7 @@ Kiểm tra nhanh:
 ```bash
 source .venv/bin/activate
 python -m compileall ai backend frontend scripts tests
-pytest -q          # 556 passed, 11 deselected (mặc định bỏ slow; tổng 567)
+pytest -q          # 576 passed, 11 deselected (mặc định bỏ slow; tổng 587)
 pytest -m slow -q  # 11 passed
 ```
 
@@ -45,6 +45,7 @@ Các biến quan trọng:
 | `FALLGUARD_MODEL_PATH` | `models/fallguard_lstm.keras` | Checkpoint Keras |
 | `FALLGUARD_CAMERA_SOURCE` | `0` | Webcam index, RTSP/HTTP URL, hoặc đường dẫn video |
 | `FALLGUARD_ENABLE_MONITOR` | `false` | Bật camera monitor thread trong API process |
+| `FALLGUARD_ENABLE_VIDEO_PREVIEW` | `false` | Camera preview opt-in, chỉ giữ trong RAM, không ghi đĩa |
 | `FALLGUARD_MONITOR_QUEUE_SIZE` | `2` | Queue capture→inference; đầy thì drop frame cũ nhất |
 | `FALLGUARD_CONFIDENCE_THRESHOLD` | `0.80` | Ngưỡng xác suất fall |
 | `FALLGUARD_MIN_FALL_FRAMES` | `8` | Số frame liên tiếp vượt ngưỡng để xác nhận event |
@@ -130,6 +131,22 @@ Chi tiết đầy đủ về demo dự phòng: §14.1.
 | GET | `/events/{id}` | Chi tiết event |
 | PATCH | `/events/{id}` | Acknowledge / false_positive |
 | GET | `/pose/latest` | Skeleton landmarks mới nhất, **không có video/pixels** |
+| GET | `/camera/preview` | JPEG RAM-only có skeleton overlay (opt-in; `403` ở privacy mode) |
+
+### 5.1. Camera + skeleton overlay (opt-in, RAM-only)
+
+Muốn thấy mình trên dashboard với skeleton phủ đúng lên người:
+
+1. Trong `.env`: `FALLGUARD_ENABLE_VIDEO_PREVIEW=true`, rồi restart backend.
+2. Sidebar dashboard → **Live view** → **Camera + skeleton overlay**.
+3. Tùy chọn **Mirror webcam** (lật như gương, skeleton lật cùng ảnh) và
+   **Draw skeleton on camera** (tắt để canh camera, bật để kiểm tra độ khớp).
+
+Chọn **Privacy — skeleton only** để quay lại chế độ chỉ vẽ 33 landmark. Backend chỉ giữ
+đúng một frame trong RAM, ghi đè mỗi frame và xoá khi stop/close; `/camera/preview` trả
+JPEG với `Cache-Control: no-store` và **không ghi file ảnh/video nào**. Nếu backend để
+`FALLGUARD_ENABLE_VIDEO_PREVIEW=false`, dashboard tự hiện ghi chú privacy mode và chỉ
+dùng skeleton.
 
 ## 6. Dữ liệu & training
 
