@@ -20,6 +20,7 @@ from pathlib import PurePath
 from typing import Any, Callable
 
 import numpy as np
+import cv2
 
 from ai.config import Settings, get_settings
 from ai.inference.fall_detector import EventStatus, FallEvent
@@ -76,6 +77,10 @@ class InferenceService:
         # lock keeps a 10 Hz preview read from blocking status/alerts calls.
         self._preview_lock = threading.Lock()
         self._preview_snapshot: PreviewSnapshot | None = None
+        # The pipeline invokes on_event synchronously while processing a frame. Thread
+        # local context binds that callback to the exact confirming frame, even if an
+        # API request and camera thread are active at the same time.
+        self._frame_context = threading.local()
         self.alerts_sent = 0
         self.alerts_failed = 0
 
@@ -92,14 +97,17 @@ class InferenceService:
 
         alert: AlertResult
         try:
-            alert = self.alerter.send_fall_alert(event)
+            photo_jpeg = self._fall_photo()
+            alert = self.alerter.send_fall_alert(event, photo_jpeg=photo_jpeg)
         except Exception:
             logger.error("Alert dispatch raised for event %s", event.event_id, exc_info=True)
             alert = AlertResult(sent=False, dry_run=False, message="", error="alert dispatch failed")
 
         if alert.sent:
             self.alerts_sent += 1
-            self.repository.update_status(event.event_id, EventStatus.ALERTED, notified=True)
+            self.repository.update_status(
+                event.event_id, EventStatus.ALERTED, notified=True, note=alert.error
+            )
             logger.warning(
                 "FALL ALERT SENT: event_id=%s camera=%s confidence=%.3f",
                 event.event_id, event.camera_id, event.confidence,
@@ -122,15 +130,38 @@ class InferenceService:
     def process_frame(
         self, frame: np.ndarray, *, timestamp: float | None = None, frame_index: int = 0
     ) -> PredictionOutcome:
-        outcome = self.pipeline.process_frame(
-            frame, timestamp=timestamp, frame_index=frame_index
-        )
+        self._frame_context.frame = frame if self._settings.telegram_send_photo else None
+        try:
+            outcome = self.pipeline.process_frame(
+                frame, timestamp=timestamp, frame_index=frame_index
+            )
+        finally:
+            self._frame_context.frame = None
         if self._settings.enable_video_preview:
             self._cache_preview(frame, outcome)
         elif self._preview_snapshot is not None:
             # Privacy mode may be flipped off between runs; drop any earlier pixels.
             self._clear_preview()
         return outcome
+
+    def _fall_photo(self) -> bytes | None:
+        """Encode only the confirmed event's camera frame, entirely in memory."""
+        frame = getattr(self._frame_context, "frame", None)
+        if frame is None or not self._settings.telegram_send_photo:
+            return None
+        try:
+            if frame.ndim != 3 or frame.shape[2] != 3 or frame.size == 0:
+                raise ValueError("camera frame must be a nonempty BGR image")
+            height, width = frame.shape[:2]
+            if width > 1280:
+                frame = cv2.resize(frame, (1280, max(1, round(height * 1280 / width))))
+            ok, encoded = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
+            if not ok:
+                raise RuntimeError("JPEG encoding failed")
+            return encoded.tobytes()
+        except Exception:
+            logger.warning("Could not encode fall photo; sending text alert", exc_info=True)
+            return None
 
     def _cache_preview(self, frame: np.ndarray, outcome: PredictionOutcome) -> None:
         """Keep exactly one latest frame + its pose in RAM. Never raises into the loop.

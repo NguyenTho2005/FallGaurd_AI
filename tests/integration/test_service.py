@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 
+import cv2
 import numpy as np
 import pytest
 
@@ -22,6 +23,7 @@ class RecordingAlerter:
 
     def __init__(self, *, result: AlertResult | None = None, raises: bool = False) -> None:
         self.sent: list[FallEvent] = []
+        self.photos: list[bytes | None] = []
         self._result = result
         self._raises = raises
 
@@ -29,6 +31,7 @@ class RecordingAlerter:
         if self._raises:
             raise RuntimeError("telegram is down")
         self.sent.append(event)
+        self.photos.append(kwargs.get("photo_jpeg"))
         return self._result or AlertResult(sent=True, dry_run=False, message="ok")
 
     def status(self) -> dict[str, object]:
@@ -81,6 +84,25 @@ def test_event_is_persisted_even_when_the_alert_fails(
     assert stored["status"] == EventStatus.DETECTED.value, "it must not claim to be alerted"
     assert stored["note"] == "HTTP 500"
     assert service.alerts_failed == 1
+
+
+def test_text_fallback_records_photo_failure(service: InferenceService) -> None:
+    service.alerter = RecordingAlerter(
+        result=AlertResult(
+            sent=True, dry_run=False, message="text delivered",
+            error="photo failed; text alert sent",
+        )
+    )
+    event = FallEvent(
+        event_id="fallback_photo", timestamp="2026-01-01T00:00:00Z",
+        camera_id="camera_01", prediction="FALL", confidence=0.91,
+    )
+
+    service.handle_event(event)
+
+    stored = service.repository.get(event.event_id)
+    assert stored["status"] == EventStatus.ALERTED.value
+    assert stored["note"] == "photo failed; text alert sent"
 
 
 def test_alert_exception_does_not_propagate(service: InferenceService):
@@ -202,6 +224,37 @@ def _stub_pipeline(service: InferenceService, monkeypatch, *, frame_index: int =
     landmarks = landmark_array(STANDING).astype(np.float32)
     monkeypatch.setattr(service.pipeline, "process_frame", lambda *a, **k: _outcome(frame_index))
     monkeypatch.setattr(service.pipeline, "current_pose", lambda: landmarks)
+
+
+def test_confirming_camera_frame_is_sent_as_photo(
+    service: InferenceService, settings: Settings, monkeypatch
+) -> None:
+    alerter = RecordingAlerter()
+    service.alerter = alerter
+    settings.telegram_send_photo = True
+    settings.enable_video_preview = False
+    event = FallEvent(
+        event_id="photo_event", timestamp="2026-01-01T00:00:00Z",
+        camera_id="camera_01", prediction="FALL", confidence=0.91,
+    )
+
+    def confirm(frame: np.ndarray, **kwargs: object) -> PredictionOutcome:
+        service.handle_event(event)
+        return _outcome()
+
+    monkeypatch.setattr(service.pipeline, "process_frame", confirm)
+    frame = np.full((48, 64, 3), (20, 100, 230), dtype=np.uint8)
+    service.process_frame(frame, frame_index=1)
+
+    assert len(alerter.photos) == 1
+    photo = alerter.photos[0]
+    assert photo is not None and photo.startswith(b"\xff\xd8")
+    decoded = cv2.imdecode(np.frombuffer(photo, dtype=np.uint8), cv2.IMREAD_COLOR)
+    assert decoded is not None and decoded.shape == frame.shape
+    assert np.allclose(decoded[24, 32], frame[24, 32], atol=5)
+    assert service.latest_preview() is None
+    assert service.repository.get(event.event_id)["notified"] is True
+    assert "photo" not in service.repository.get(event.event_id)
 
 
 def test_preview_is_not_cached_when_disabled(service: InferenceService, settings: Settings,

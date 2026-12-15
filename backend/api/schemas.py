@@ -48,6 +48,7 @@ class TelegramStatus(BaseModel):
     enabled: bool
     configured: bool
     dry_run: bool
+    send_photo: bool = False
     reason: str
     api_base: str
 

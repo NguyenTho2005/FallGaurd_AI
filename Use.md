@@ -180,6 +180,11 @@ Nhìn HUD là biết đang demo nguồn nào, không cần đoán.
 ```
 
 - `.env` hiện đặt `FALLGUARD_TELEGRAM_DRY_RUN=false` → `./run.sh both` gửi cảnh báo thật.
+- `FALLGUARD_TELEGRAM_SEND_PHOTO=true` (mặc định) gửi frame xác nhận té ngã
+  dưới dạng ảnh JPEG kèm nội dung cảnh báo. Ảnh chỉ gửi khi sự kiện đến từ camera;
+  sự kiện từ landmark API vẫn gửi tin chữ. Đặt `false` để chỉ gửi chữ.
+- Ảnh không lưu trên máy hoặc trong SQLite, nhưng được tải lên và lưu theo chính sách
+  của Telegram. Nếu gửi ảnh lỗi, hệ thống thử gửi cảnh báo chữ và ghi lý do vào event.
 - Không in token/chat ID ra terminal hay log.
 - Kiểm tra trạng thái: `GET /status` → `telegram` và `alerts`.
 - Nếu alert fail, event vẫn được lưu với `status=detected` và lý do trong `note`.

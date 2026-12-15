@@ -18,7 +18,7 @@ real code path against a mock transport with no network access.
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Mapping
 
 from ai.config import Settings, get_settings
@@ -103,6 +103,7 @@ class TelegramAlertSender:
             "enabled": bool(self._settings.telegram_enabled),
             "configured": self.is_configured,
             "dry_run": self.is_dry_run,
+            "send_photo": bool(self._settings.telegram_send_photo),
             "reason": reason,
             "api_base": self._settings.telegram_api_base,
         }
@@ -116,6 +117,7 @@ class TelegramAlertSender:
         extra: Mapping[str, Any] | None = None,
         include_notice: bool = True,
         parse_mode: str | None = None,
+        photo_jpeg: bytes | None = None,
     ) -> AlertResult:
         """Send (or render) an alert for a confirmed fall event."""
         if not self._settings.telegram_enabled:
@@ -139,12 +141,23 @@ class TelegramAlertSender:
             return AlertResult(
                 sent=False, dry_run=True, message=message, error="dry_run"
             )
+        if photo_jpeg:
+            photo_result = self._send(message, photo_jpeg=photo_jpeg)
+            if photo_result.sent:
+                return photo_result
+            logger.warning("Telegram photo failed; attempting text alert for event %s", event.event_id)
+            fallback = truncate(message + "\n\nPhoto delivery failed; please verify in person.")
+            text_result = self._send(fallback, parse_mode=parse_mode)
+            if text_result.sent:
+                return replace(text_result, error="photo failed; text alert sent")
+            return text_result
         return self._send(message, parse_mode=parse_mode)
 
-    def _send(self, message: str, *, parse_mode: str | None = None) -> AlertResult:
+    def _send(self, message: str, *, parse_mode: str | None = None,
+              photo_jpeg: bytes | None = None) -> AlertResult:
         payload: dict[str, Any] = {
             "chat_id": self._settings.telegram_chat_id,
-            "text": message,
+            "caption" if photo_jpeg else "text": truncate(message, 1024) if photo_jpeg else message,
         }
         if parse_mode:
             payload["parse_mode"] = parse_mode
@@ -157,7 +170,8 @@ class TelegramAlertSender:
         for attempt in range(1, self._settings.telegram_max_retries + 1):
             attempts = attempt
             try:
-                status_code, body = self._post(payload, host)
+                status_code, body = (self._post_photo(payload, photo_jpeg, host)
+                                     if photo_jpeg else self._post(payload, host))
             except Exception as exc:
                 last_error = f"{type(exc).__name__}: {exc}"
                 logger.warning(
@@ -201,9 +215,27 @@ class TelegramAlertSender:
                 return self._do_post(owned, url, payload)
         return self._do_post(client, url, payload)
 
+    def _post_photo(self, payload: dict[str, Any], photo_jpeg: bytes,
+                    host: str) -> tuple[int, dict[str, Any]]:
+        import httpx
+
+        url = f"{host}/bot{self._settings.telegram_bot_token}/sendPhoto"
+        files = {"photo": ("fall.jpg", photo_jpeg, "image/jpeg")}
+        client = self._client
+        if client is None:
+            with httpx.Client(timeout=self._settings.telegram_timeout_seconds) as owned:
+                response = owned.post(url, data=payload, files=files)
+        else:
+            response = client.post(url, data=payload, files=files)
+        return self._response_body(response)
+
     @staticmethod
     def _do_post(client: Any, url: str, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         response = client.post(url, json=payload)
+        return TelegramAlertSender._response_body(response)
+
+    @staticmethod
+    def _response_body(response: Any) -> tuple[int, dict[str, Any]]:
         status_code = int(response.status_code)
         try:
             body = response.json()

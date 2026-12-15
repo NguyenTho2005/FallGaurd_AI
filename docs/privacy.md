@@ -26,9 +26,10 @@ Event metadata → SQLite                           │
 Telegram alert / dashboard skeleton ◄─────────────┘
 ```
 
-The privacy property is structural: **after landmark extraction, the frame is never needed
-and never retained.** The only renderer that writes video to disk is the *synthetic* sample
-generator, which draws a fictional figure.
+Camera frames are never written to local disk or SQLite. When Telegram photo alerts are
+enabled, the exact confirming frame is encoded as a JPEG in memory and uploaded to
+Telegram. Optional live preview also holds the latest frame in memory. The synthetic
+sample generator is the only code that writes generated video to disk.
 
 ---
 
@@ -37,7 +38,7 @@ generator, which draws a fictional figure.
 | Data | Stored? | Where | Retention |
 |---|---|---|---|
 | Raw video frames | **Never** | — | discarded after landmark extraction |
-| Images / thumbnails | **Never** | — | no code path produces them |
+| Fall photo | Not locally | Telegram when photo alerts and live delivery are enabled | Telegram's retention policy |
 | Skeleton landmarks | Transiently | process memory | until the next frame; the last one is kept only for the live view |
 | Event metadata | **Yes** | SQLite `data/fallguard.db` | capped at `max_events` (default 5000), oldest pruned |
 
@@ -57,9 +58,9 @@ All of these are derived metadata. None identify a person, and none contain imag
 * **No face recognition.**
 * **No identity recognition.**
 * **No biometric templates of any kind** — no embeddings, no face crops, no gait signatures.
-* **No raw-video retention or upload.**
-* No third-party analytics or telemetry. The application makes no outbound request except
-  the Telegram `sendMessage` call you configure.
+* **No local raw-video retention.** A single fall image can be uploaded to Telegram.
+* No third-party analytics or telemetry. The application makes outbound Telegram
+  `sendMessage` or `sendPhoto` calls only when live alerts are configured.
 
 ---
 
@@ -74,6 +75,7 @@ All of these are derived metadata. None identify a person, and none contain imag
 | Checkpoints are not committed | `.gitignore` excludes `models/*.keras` and sidecars | — |
 | Clients cannot obtain imagery from `/pose/latest` | the endpoint returns coordinates, not pixels | `test_pose_latest_returns_landmarks_only` |
 | Live preview is RAM-only and opt-in | disabled unless `FALLGUARD_ENABLE_VIDEO_PREVIEW=true`; exactly one frame in memory, `no-store` JPEG, cleared on stop/close | `test_preview.py`, `test_service.py` |
+| Fall photo stays off local disk | confirming frame is JPEG-encoded in memory and sent through Telegram `sendPhoto`; SQLite remains metadata-only | `test_alerts.py`, `test_service.py` |
 | The UI defaults to a skeleton | `frontend/live_pose.py` draws landmarks only unless the sidebar camera view is chosen | `test_dashboard.py` |
 | The posture is auditable | `GET /status` publishes the privacy posture | `test_status_reports_the_privacy_posture` |
 | Credentials never leak | redaction filter on every log handler | `test_alerts.py` |
@@ -93,8 +95,8 @@ Rendering the skeleton rather than the video is deliberate. A skeleton conveys t
 posture that matters for fall detection — hip height, torso angle, limb position — and
 discloses nothing about the person's appearance or surroundings.
 
-Note that this is a *display* choice as well as a storage one: the backend has no endpoint
-that returns image data, so there is nothing for a client to display even if it wanted to.
+The backend's optional `/camera/preview` endpoint can return a RAM-only JPEG when
+`FALLGUARD_ENABLE_VIDEO_PREVIEW=true`. The skeleton endpoint remains landmarks-only.
 
 ---
 
@@ -135,9 +137,10 @@ in a real space:
 
 * The API has **no authentication**. Do not expose it beyond a trusted network. See
   [`deployment.md`](deployment.md).
-* Telegram sends event metadata to a third party. If that crosses a legal boundary for
-  your deployment, set `FALLGUARD_TELEGRAM_ENABLED=false`; events are still stored and the
-  dashboard still works.
+* Telegram sends event metadata and, by default, the confirming camera image to a third
+  party when live alerts are enabled. Set `FALLGUARD_TELEGRAM_SEND_PHOTO=false` for
+  text-only alerts, or `FALLGUARD_TELEGRAM_ENABLED=false` to disable Telegram entirely.
+  Events are still stored and the dashboard still works.
 * On a shared network, use TLS.
 
 ### Incident response

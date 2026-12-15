@@ -145,6 +145,9 @@ class Settings(BaseSettings):
     telegram_api_base: str = "https://api.telegram.org"
     telegram_timeout_seconds: float = Field(default=10.0, gt=0.0)
     telegram_max_retries: int = Field(default=3, ge=0, le=10)
+    #: Attach the confirming camera frame to live Telegram fall alerts. The JPEG is
+    #: encoded in memory and is never written to the event store or local disk.
+    telegram_send_photo: bool = True
     #: With no token configured, alerts are rendered and logged but not sent.
     telegram_dry_run: bool = True
 

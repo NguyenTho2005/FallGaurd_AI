@@ -349,6 +349,10 @@ Service index: name, version, endpoint list, and the non-medical disclaimer.
 
 ## Monitoring
 
+`GET /status` includes `telegram.send_photo`, indicating whether confirmed camera
+events are configured to include a RAM-encoded JPEG in Telegram alerts. The photo is
+not part of API responses or SQLite records; see [Privacy](privacy.md).
+
 ```bash
 # Liveness
 curl -fsS http://localhost:8000/health

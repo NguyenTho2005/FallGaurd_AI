@@ -39,9 +39,11 @@ class FakeClient:
         self.requests: list[dict[str, Any]] = []
         self.urls: list[str] = []
 
-    def post(self, url: str, json: dict[str, Any]) -> FakeResponse:
+    def post(self, url: str, json: dict[str, Any] | None = None,
+             data: dict[str, Any] | None = None,
+             files: dict[str, Any] | None = None) -> FakeResponse:
         self.urls.append(url)
-        self.requests.append(json)
+        self.requests.append(json if json is not None else {**(data or {}), "files": files})
         if not self.responses:
             raise AssertionError("FakeClient ran out of scripted responses")
         item = self.responses.pop(0)
@@ -184,6 +186,37 @@ def test_successful_send(settings: Settings, make_event):
     assert client.requests[0]["chat_id"] == FAKE_CHAT_ID
     assert "FALL DETECTED" in client.requests[0]["text"]
     assert FAKE_TOKEN in client.urls[0], "the token must be in the request URL"
+
+
+def test_fall_photo_uses_send_photo_with_alert_caption(settings: Settings, make_event):
+    client = FakeClient([FakeResponse(200, {"ok": True})])
+    sender = TelegramAlertSender(_configured(settings), client=client)
+    photo = b"\xff\xd8fake-jpeg\xff\xd9"
+
+    result = sender.send_fall_alert(make_event("photo_event"), photo_jpeg=photo)
+
+    assert result.sent is True
+    assert client.urls[0].endswith("/sendPhoto")
+    assert client.requests[0]["files"]["photo"] == ("fall.jpg", photo, "image/jpeg")
+    assert "FALL DETECTED" in client.requests[0]["caption"]
+    assert "Event ID: photo_event" in client.requests[0]["caption"]
+    assert "text" not in client.requests[0]
+
+
+def test_photo_failure_falls_back_to_text(settings: Settings, make_event):
+    client = FakeClient([
+        FakeResponse(400, {"ok": False, "description": "photo rejected"}),
+        FakeResponse(200, {"ok": True}),
+    ])
+    sender = TelegramAlertSender(_configured(settings), client=client)
+
+    result = sender.send_fall_alert(make_event(), photo_jpeg=b"jpeg")
+
+    assert result.sent is True
+    assert result.error == "photo failed; text alert sent"
+    assert client.urls[0].endswith("/sendPhoto")
+    assert client.urls[1].endswith("/sendMessage")
+    assert "Photo delivery failed" in client.requests[1]["text"]
 
 
 def test_send_failure_is_reported_not_raised(settings: Settings, make_event):

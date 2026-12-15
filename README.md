@@ -621,9 +621,18 @@ Point it at a different backend with the sidebar field or `FALLGUARD_API_URL`.
    FALLGUARD_TELEGRAM_BOT_TOKEN=123456789:AA...
    FALLGUARD_TELEGRAM_CHAT_ID=-1001234567890
    FALLGUARD_TELEGRAM_DRY_RUN=false
+   FALLGUARD_TELEGRAM_SEND_PHOTO=true
    ```
 
 4. **Restart the backend.**
+
+When a confirmed fall comes from the camera, `FALLGUARD_TELEGRAM_SEND_PHOTO=true`
+(the default) uploads that exact frame as a JPEG using Telegram `sendPhoto`; the alert
+details are the caption. The image is encoded in RAM and never saved locally or in
+SQLite. Telegram receives and retains the uploaded photo under its own policies.
+Set the flag to `false` for text-only alerts. Events submitted as landmarks have no
+camera image, so they remain text-only. If photo delivery fails, the sender tries a
+text alert and records that the photo failed.
 
 ### Dry run
 
@@ -731,7 +740,7 @@ Once landmarks are extracted, the frame is no longer needed and is never retaine
 | Data | Stored? | Where |
 |---|---|---|
 | Raw video frames | **Never** | discarded after landmark extraction |
-| Images / thumbnails | **Never** | not produced by any code path |
+| Fall photo | Not stored locally | uploaded to Telegram for live photo alerts |
 | Skeleton landmarks | Transiently | in memory, for the live skeleton view |
 | Event metadata | **Yes** | SQLite: `event_id`, `timestamp`, `camera_id`, `prediction`, `confidence`, `status` |
 
@@ -740,7 +749,7 @@ Once landmarks are extracted, the frame is no longer needed and is never retaine
 * No face recognition.
 * No identity recognition.
 * No biometric templates of any kind.
-* No raw-video retention or upload.
+* No local raw-video retention. A confirming camera frame can be uploaded to Telegram.
 
 ### Enforcement
 
