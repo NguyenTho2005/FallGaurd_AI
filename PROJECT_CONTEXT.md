@@ -1,6 +1,11 @@
 # PROJECT_CONTEXT.md — FallGuard AI
 
-> **What this file is:** a self-contained, high-density onboarding brief for a third-party
+> **Tệp cũ:** Bản tổng quan hiện hành theo tên được yêu cầu là
+> [PROJECT-CONTEXT.md](PROJECT-CONTEXT.md). Nội dung chi tiết bên dưới là ảnh chụp
+> ngày 2026-12-10 và có thể đã lệch với code hiện tại, nhất là camera preview,
+> quy trình demo và số lượng test. Hãy bắt đầu từ tệp mới và kiểm chứng bằng code.
+
+> **Archived snapshot:** a self-contained, high-density onboarding brief for a third-party
 > LLM (Gemini, Claude, ChatGPT, local models) that has **no access to this repository's
 > history or conversation**. It captures the stack, the architecture, the data contracts,
 > the directory map, the design rules, the measured numbers and the open problems.
@@ -9,10 +14,9 @@
 > `ai/config.py`, `backend/api/*`, `backend/database/repository.py`, `models/*.meta.json`,
 > `reports/*`, `data/processed/*/ingestion_summary.json`, `run.sh`).
 >
-> **Rule for the reader:** treat **code and `reports/*.json` as the source of truth**;
-> this file is a map, not a substitute. If a number here disagrees with a report, the
-> report wins. If a number here disagrees with `IMPLEMENTATION_STATUS.md`, this file wins
-> (it is newer) — but re-check the report either way.
+> **Rule for the reader:** treat code and generated reports as the source of truth.
+> This snapshot no longer takes precedence over newer documentation. Start with
+> `PROJECT-CONTEXT.md` and verify any detailed claim against its source.
 >
 > Tài liệu này viết bằng tiếng Anh để khớp với code, docstring và tên biến trong repo.
 
