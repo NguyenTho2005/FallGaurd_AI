@@ -1,0 +1,23 @@
+# FallGuard AI — chỉ mục ảnh minh chứng thực tế
+
+Ngày chụp: 2026-12-17, trên máy local. Ảnh giao diện/API được chụp bằng Firefox thật từ `127.0.0.1` (tương đương `localhost`); ảnh terminal là ảnh chụp cửa sổ terminal local. PNG giữ nguyên nội dung chụp, không ghép hoặc dựng ảnh. Các ảnh trình duyệt có độ phân giải 1920×1080 hoặc 1920×1550; ảnh terminal theo kích thước cửa sổ màn hình local. Không có token, API key hay nội dung `.env` trong ảnh.
+
+| Yêu cầu | Ảnh | Nội dung và giới hạn |
+|---|---|---|
+| 1. Tổng quan Dashboard | [01_dashboard_overview.png](01_dashboard_overview.png) | Streamlit đang chạy, backend online, camera kết nối, model loaded; đã chọn **Privacy — skeleton only** để không lưu khuôn mặt webcam. |
+| 2. Hệ thống và backend | [02_system_backend.png](02_system_backend.png) | Kết nối backend, trạng thái hệ thống, camera, model, tỷ lệ pose tại thời điểm chụp. |
+| 3. Dự đoán bình thường | [03_live_prediction_normal.png](03_live_prediction_normal.png) | Khung xương thật từ webcam, `Activity: NORMAL`, sequence `READY`, pose `DETECTED`. Đây là một thời điểm quan sát, không là thước đo độ chính xác. |
+| 4. Té ngã bằng video mẫu | [04_sample_video_fall_detected.png](04_sample_video_fall_detected.png) | Terminal chạy checkpoint CaucaFall LSTM v2 trên `Subject 7/Fall left/FallLeftS7.avi`: 200 frame, 171 cửa sổ, 1 sự kiện xác nhận với confidence 99,9%. Demo dùng SQLite tạm; Telegram **tắt**, không gửi tin. Ảnh là kết quả CLI của video, không phải màn hình playback video. |
+| 5. Lịch sử sự kiện | [05_event_history.png](05_event_history.png) | Bảng sự kiện của backend đang chạy, 23 sự kiện tại thời điểm chụp. Trạng thái `alerted` trong cơ sở dữ liệu không tự chứng minh người nhận đã thấy tin Telegram. |
+| 6. Xác nhận sự kiện thử | [06_event_acknowledge_control.png](06_event_acknowledge_control.png), [06_test_event_acknowledged.png](06_test_event_acknowledged.png) | Trước/sau nhấn `Mark as acknowledged` cho **duy nhất một sự kiện demo** trên backend tạm `127.0.0.1:8001` và SQLite `/tmp/fallguard_screenshot_terminal.db`. Giao diện báo `Event acknowledged`; kiểm tra SQLite sau đó ghi `acknowledged`. Không đổi sự kiện của backend chính. Chức năng `false_positive` có trong API nhưng không thao tác trong bộ ảnh này. |
+| 7. Swagger UI | [07_swagger_ui.png](07_swagger_ui.png) | Trang `/docs` thật, hiển thị system, inference và events endpoints. |
+| 8. API `/health`, `/status` | [08_api_health.png](08_api_health.png), [08_api_status.png](08_api_status.png), [08_health_browser.png](08_health_browser.png) | Phản hồi JSON thật trong Firefox. `08_health_browser.png` là ảnh `/health` chụp bằng giao diện JSON viewer tối ở lượt kiểm tra kết nối đầu tiên; hai ảnh còn lại dùng Firefox headless. `/status` chỉ thể hiện cờ Telegram và số đếm, không chứa token. |
+| 9. Telegram | **Không có PNG** | Không tìm thấy minh chứng ảnh chat Telegram local trong dự án (`reports/alerts/` trống). API báo Telegram được cấu hình và có số đếm gửi, nhưng đó không phải ảnh xác nhận giao nhận trên Telegram. Demo mới cố ý tắt Telegram để tránh cảnh báo thật. |
+| 10. SQLite | [10_sqlite_readonly.png](10_sqlite_readonly.png) | Câu lệnh SQL chỉ đọc và kết quả từ SQLite chính cùng SQLite demo tạm sau thao tác xác nhận. Cơ sở dữ liệu chính có 23 sự kiện; cơ sở dữ liệu tạm có 1 sự kiện `acknowledged`. |
+| 11. Cấu trúc thư mục | [11_project_structure.png](11_project_structure.png) | Kết quả `find` và `ls` chạy tại repository local, gồm các vùng `ai`, `backend`, `data`, `frontend`, `models`, `reports`, `scripts`, `tests`. Không mở nội dung file cấu hình bí mật. |
+| 12. Nhật ký huấn luyện lưu sẵn | [12_saved_training_history.png](12_saved_training_history.png) | Firefox hiển thị trực tiếp `models/caucafall_lstm_v2.meta.json`, vùng `history` với chuỗi epoch/accuracy/loss. Đây là lịch sử huấn luyện đã lưu, không phải một lần huấn luyện mới. |
+| 13. Terminal demo | [13_terminal_demo.png](13_terminal_demo.png) | Terminal đang xử lý video CaucaFall, hiển thị checkpoint, cấu hình và frame dự đoán. Banner của script in `telegram: configured` vì có credential trong môi trường, nhưng lệnh demo đã đặt `FALLGUARD_TELEGRAM_ENABLED=false`; ảnh 04 và SQLite xác nhận cảnh báo không được gửi. |
+
+## Cách ly lượt demo
+
+Demo sử dụng `FALLGUARD_DB_PATH=/tmp/fallguard_screenshot_terminal.db`, `FALLGUARD_TELEGRAM_ENABLED=false`, `FALLGUARD_TELEGRAM_DRY_RUN=true`, `FALLGUARD_TELEGRAM_SEND_PHOTO=false`; backend thử nghiệm không chạy camera monitor và đã được dừng sau khi chụp. Không sửa source code, không xóa dữ liệu hiện có, không huấn luyện lại. Ảnh 06 sau nhấn nút vẫn có bảng sự kiện cũ do trang chưa refresh, nhưng banner báo thành công và câu lệnh SQLite trong ảnh 10 xác nhận trạng thái đã đổi; dữ liệu backend chính giữ nguyên.
