@@ -2,16 +2,113 @@
 
 > **Cảnh báo quan trọng:** FallGuard AI là **prototype** phát hiện *khả năng* té ngã từ dữ liệu pose camera. Đây **không phải thiết bị y tế**, không chẩn đoán, không thay thế dịch vụ cấp cứu hay giám sát của con người. Mọi cảnh báo đều cần con người kiểm tra trực tiếp.
 
-## 1. Chạy nhanh
+## 1. Cài đặt & chạy nhanh
 
-Yêu cầu: Python >= 3.11 trên Linux/macOS/WSL. Không cần GPU.
+Yêu cầu: Python >= 3.11 (đã kiểm trên 3.12) trên Linux/macOS/WSL, `git`, không cần GPU.
+
+### 1.1. Clone trên máy mới
+
+> **Repo không chứa dataset, landmark, checkpoint hay `.env`.** Nó chỉ chứa code, docs,
+> script tải/xử lý dữ liệu và số liệu đã đo trong `reports/`. Clone xong phải chạy setup;
+> muốn có model thật thì phục hồi từ backup hoặc dựng lại từ dataset.
 
 ```bash
-cd "/media/tho/NEW DATA1/FallGuard_AI"
+git clone https://github.com/NguyenTho2005/FallGaurd_AI.git
+cd FallGaurd_AI
 
-# Cài đặt một lần
+# 1. Bắt buộc sau khi clone: git không giữ bit thực thi của run.sh
+chmod +x run.sh
+
+# 2. Tạo virtualenv TRƯỚC — ./run.sh setup dừng ngay nếu chưa có .venv
+python3 -m venv .venv
+
+# 3. Cài deps + tải MediaPipe pose asset + tạo .env từ .env.example
 ./run.sh setup
+```
 
+Hai cái bẫy của bản clone sạch, cả hai đã kiểm tra trên repo này:
+
+- `./run.sh` → `Permission denied`: file được commit với mode `100644`, nên clone ra không
+  có bit `x`. `chmod +x run.sh` một lần, hoặc gọi `bash run.sh …`.
+- `./run.sh setup` → `ERROR: virtualenv not found`: `run.sh` không tự tạo venv, phải
+  `python3 -m venv .venv` trước.
+
+`./run.sh setup` làm đúng ba việc: `pip install -r requirements.txt`,
+`scripts/download_mediapipe_model.py` (tải `pose_landmarker_lite.task`, không nằm trong git),
+và copy `.env.example` → `.env` nếu `.env` chưa có.
+
+Sau bước này là chạy được ngay những gì **không** cần artefact thật:
+
+```bash
+./run.sh demo        # pipeline offline trên dữ liệu synthetic
+./run.sh test        # 576 passed, 11 deselected; thêm -m slow để chạy cả phần chậm
+```
+
+Test suite không cần checkpoint thật: nó dùng `FALLGUARD_MODEL_BACKEND=mock` và tự dựng
+model Keras nhỏ trong process.
+
+### 1.2. Artefact nào có trên Git, cái nào không
+
+| Artefact | Trong repo? | Cách có lại |
+|---|---|---|
+| code, `docs/`, `reports/`, `scripts/` | ✅ | `git clone` |
+| `.env` (chứa token Telegram) | ❌ git-ignore | `./run.sh setup` tạo từ `.env.example`; điền `FALLGUARD_TELEGRAM_BOT_TOKEN` / `CHAT_ID` |
+| `ai/pose/mediapipe_models/pose_landmarker_lite.task` | ❌ | `./run.sh setup` |
+| `models/*.keras` + `*.meta.json` | ❌ | chép từ backup, hoặc `./run.sh promote` (mục 1.3) |
+| `data/raw/caucafall` (152 MB) | ❌ | `./run.sh caucafall-download` |
+| `data/raw/ur_fall` (94 MB) | ❌ | `./run.sh urfall-download` |
+| `data/processed/` landmark (~18 MB) | ❌ | `./run.sh caucafall` / `./run.sh urfall` (sinh lại từ raw) |
+| `data/raw/benchmarks/caucafall_400f.avi` (28 MB) | ❌ | script rebuild trong `docs/DATASET_PIPELINE.md` §12 |
+| `data/*.db` | ❌ | backend tự tạo khi chạy |
+
+`demo-backup` cần đúng **ba** artefact: checkpoint + sidecar `.meta.json` + clip benchmark.
+Thiếu cái nào lệnh dừng và in đường dẫn còn thiếu, không âm thầm chuyển sang mock.
+
+### 1.3. Lấy lại checkpoint: backup hay dựng lại
+
+**Đường A — phục hồi từ backup (~2 phút).** Trước khi xoá thư mục cũ, đóng gói:
+
+```bash
+tar czf fallguard-artefacts.tar.gz \
+  .env \
+  models/caucafall_lstm_v2.keras models/caucafall_lstm_v2.meta.json \
+  data/raw/benchmarks/caucafall_400f.avi
+```
+
+Máy mới, trong thư mục repo vừa clone:
+
+```bash
+tar xzf fallguard-artefacts.tar.gz
+./run.sh demo-backup
+```
+
+`.env` phải trỏ đúng checkpoint (`FALLGUARD_MODEL_PATH`) và threshold `0.90` như mục 2.
+File `.meta.json` là **hợp đồng serving** — phải đi cùng `.keras`, thiếu nó model vẫn load
+nhưng mất kiểm tra feature-spec/threshold.
+
+**Đường B — dựng lại từ dataset (~1 giờ CPU).**
+
+```bash
+./run.sh caucafall-download                      # ~136 MB: .avi + .txt
+./run.sh caucafall                               # → data/processed/caucafall (~25 phút)
+./run.sh promote --architecture lstm --epochs 60 # → models/caucafall_lstm_v2.keras + .meta.json
+```
+
+Threshold được chọn lại trên validation trong lần train này, nên **không chắc ra đúng 0.90**
+— mở `models/caucafall_lstm_v2.meta.json`, đọc `serving.confidence_threshold` rồi cập nhật
+`FALLGUARD_CONFIDENCE_THRESHOLD` trong `.env`. Muốn clip backup: chạy snippet
+trong `docs/DATASET_PIPELINE.md` §12 để ghép 2 clip CAUCAFall thành
+`data/raw/benchmarks/caucafall_400f.avi`.
+
+Bộ external test (UR Fall), chỉ cần khi muốn tái lập số zero-shot:
+
+```bash
+./run.sh urfall-download && ./run.sh urfall && ./run.sh cross-dataset
+```
+
+### 1.4. Chạy
+
+```bash
 # Chạy báo cáo: webcam thật + dashboard + Telegram theo .env
 ./run.sh both
 ```
@@ -26,13 +123,6 @@ cd "/media/tho/NEW DATA1/FallGuard_AI"
 | `./run.sh test-telegram` | Kiểm tra Telegram (mặc định dry-run) |
 
 `./run.sh both` kiểm tra cổng 8000/8501 trước khi chạy, đợi backend healthy (~10–12 s), tự mở `http://localhost:8501` nếu có trình duyệt, và `Ctrl-C` tắt cả hai.
-
-Kiểm tra code sau khi sửa:
-
-```bash
-./run.sh test
-# 576 passed, 11 deselected (mặc định bỏ slow; tổng 587)
-```
 
 ## 2. Cấu hình `.env`
 
@@ -283,6 +373,11 @@ Không cần sửa `.env`; clip tự lặp, dashboard tự mở, event đầu ti
 
 | Hiện tượng | Nguyên nhân / cách xử lý |
 |---|---|
+| `ERROR: virtualenv not found at …/.venv` | Máy mới clone chưa có venv. `python3 -m venv .venv` rồi `./run.sh setup` — `run.sh` không tự tạo venv |
+| `./run.sh: Permission denied` | Clone không giữ bit thực thi: `chmod +x run.sh`, hoặc dùng `bash run.sh …` |
+| `ERROR: MediaPipe pose asset missing` | Chưa chạy `./run.sh setup` (file `.task` không nằm trong git) |
+| `ERROR: promoted checkpoint not found` | Chưa có `models/caucafall_lstm_v2.keras` + `.meta.json`: phục hồi từ backup hoặc `./run.sh promote` (mục 1.3) |
+| `ERROR: backup clip not found` | Thiếu `data/raw/benchmarks/caucafall_400f.avi`; rebuild theo `docs/DATASET_PIPELINE.md` §12 hoặc `FALLGUARD_DEMO_SOURCE=/path/clip.avi` |
 | `port 8000 is already in use` | Instance cũ chưa tắt. `Ctrl-C` terminal đó hoặc `pkill -f "[b]ash ./run.sh both"`; kiểm tra `ss -ltnp \| grep ':8000'` |
 | Browser không tự mở | Không có `DISPLAY`/`xdg-open`; mở tay `http://localhost:8501` hoặc đặt `FALLGUARD_DEMO_NO_BROWSER=1` |
 | Dashboard báo OFFLINE | Backend chưa healthy; xem log terminal, đợi đủ ~12 s |
@@ -292,7 +387,6 @@ Không cần sửa `.env`; clip tự lặp, dashboard tự mở, event đầu ti
 | Không thấy event khi `demo-backup` | Clip chỉ có một đoạn ngã mỗi vòng; đợi 20–35 s hoặc hết vòng lặp |
 | Telegram không nhận | Kiểm tra `/status` → `telegram`, `alerts`; chạy `./run.sh test-telegram --send`; xác nhận `DRY_RUN=false` |
 | Skeleton đứng yên sau khi tắt backend | Tab dashboard giữ frame cuối; refresh trang |
-| `./run.sh both` báo thiếu checkpoint/clip | Kiểm tra `models/caucafall_lstm_v2.keras` và `data/raw/benchmarks/caucafall_400f.avi` |
 
 ## 9. Privacy & bất biến
 
@@ -329,6 +423,7 @@ sử dụng này. Kết quả và cách tái lập nằm ở:
 Các lệnh nâng cao vẫn còn trong `run.sh` (xem `./run.sh` không tham số):
 
 ```bash
+./run.sh caucafall-download # tải CAUCAFall v5 (.avi + .txt, ~136 MB)
 ./run.sh train              # train synthetic
 ./run.sh promote            # train + promote checkpoint CAUCAFall
 ./run.sh caucafall          # ingest CAUCAFall
